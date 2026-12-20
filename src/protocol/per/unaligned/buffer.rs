@@ -339,37 +339,13 @@ impl BitRead for Bits<'_> {
     }
 
     #[inline]
-    fn read_bits(&mut self, dst: &mut [u8]) -> Result<(), Error> {
-        self.read_bits_with_offset_len(dst, 0, dst.len() * BYTE_LEN)
-    }
-
-    #[inline]
-    fn read_bits_with_offset(
-        &mut self,
-        dst: &mut [u8],
-        dst_bit_offset: usize,
-    ) -> Result<(), Error> {
-        let len = (dst.len() * BYTE_LEN)
-            .checked_sub(dst_bit_offset)
-            .ok_or(ErrorKind::EndOfStream)?;
-        self.read_bits_with_offset_len(dst, dst_bit_offset, len)
-    }
-
-    #[inline]
-    fn read_bits_with_len(&mut self, dst: &mut [u8], dst_bit_len: usize) -> Result<(), Error> {
-        self.read_bits_with_offset_len(dst, 0, dst_bit_len)
-    }
-
-    #[inline]
     fn read_bits_with_offset_len(
         &mut self,
         dst: &mut [u8],
         dst_bit_offset: usize,
         dst_bit_len: usize,
     ) -> Result<(), Error> {
-        if dst_bit_len > self.remaining() {
-            return Err(ErrorKind::EndOfStream.into());
-        }
+        super::check_scoped_read(self.remaining(), dst, dst_bit_offset, dst_bit_len)?;
         BitRead::read_bits_with_offset_len(
             &mut (self.slice, &mut self.pos),
             dst,
@@ -411,11 +387,6 @@ impl ScopedBitRead for Bits<'_> {
         let len = len.min(self.slice.len() * BYTE_LEN);
         self.len = len;
         len
-    }
-
-    #[inline]
-    fn remaining(&self) -> usize {
-        self.len - self.pos
     }
 }
 
