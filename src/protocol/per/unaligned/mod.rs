@@ -38,12 +38,27 @@ pub(crate) fn ensure_u64_bit_len(bit_len: usize) -> Result<(), Error> {
 pub trait BitRead {
     fn read_bit(&mut self) -> Result<bool, Error>;
 
-    fn read_bits(&mut self, dst: &mut [u8]) -> Result<(), Error>;
+    #[inline]
+    fn read_bits(&mut self, dst: &mut [u8]) -> Result<(), Error> {
+        self.read_bits_with_offset_len(dst, 0, dst.len() * BYTE_LEN)
+    }
 
-    fn read_bits_with_offset(&mut self, dst: &mut [u8], dst_bit_offset: usize)
-        -> Result<(), Error>;
+    #[inline]
+    fn read_bits_with_offset(
+        &mut self,
+        dst: &mut [u8],
+        dst_bit_offset: usize,
+    ) -> Result<(), Error> {
+        let len = (dst.len() * BYTE_LEN)
+            .checked_sub(dst_bit_offset)
+            .ok_or_else(Error::insufficient_space_in_destination_buffer)?;
+        self.read_bits_with_offset_len(dst, dst_bit_offset, len)
+    }
 
-    fn read_bits_with_len(&mut self, dst: &mut [u8], dst_bit_len: usize) -> Result<(), Error>;
+    #[inline]
+    fn read_bits_with_len(&mut self, dst: &mut [u8], dst_bit_len: usize) -> Result<(), Error> {
+        self.read_bits_with_offset_len(dst, 0, dst_bit_len)
+    }
 
     fn read_bits_with_offset_len(
         &mut self,
@@ -73,6 +88,18 @@ pub trait BitRead {
     }
 }
 
+// Check the destination first, as copy_bits does, even if the source is short.
+#[inline]
+fn check_scoped_read(remaining: usize, dst: &[u8], offset: usize, len: usize) -> Result<(), Error> {
+    if offset > dst.len() * BYTE_LEN || len > dst.len() * BYTE_LEN - offset {
+        return Err(Error::insufficient_space_in_destination_buffer());
+    }
+    if len > remaining {
+        return Err(Error::insufficient_data_in_source_buffer());
+    }
+    Ok(())
+}
+
 pub trait ScopedBitRead: BitRead {
     fn pos(&self) -> usize;
 
@@ -92,7 +119,11 @@ pub trait ScopedBitRead: BitRead {
     }
 
     /// Remaining bits to read before [`Self::pos()`] reaches [`Self::len()`]
-    fn remaining(&self) -> usize;
+    #[inline]
+    fn remaining(&self) -> usize {
+        // A nested scope can temporarily hide the current position.
+        self.len().saturating_sub(self.pos())
+    }
 
     /// Changes the read-position to the given position for the closure call.
     /// Restores the original read-position after the call.

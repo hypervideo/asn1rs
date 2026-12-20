@@ -140,3 +140,38 @@ fn a_short_open_type_cannot_borrow_a_bit_from_the_next_field() {
         .read::<Wrapper>()
         .is_err());
 }
+
+#[test]
+fn narrowing_the_visible_input_never_exposes_the_tail() {
+    use asn1rs::protocol::per::{unaligned::ScopedBitRead, Error};
+
+    fn check(mut bits: impl ScopedBitRead) {
+        let mut dst = [0x55];
+        bits.set_pos(8);
+        bits.set_len(7);
+        assert_eq!(bits.remaining(), 0);
+        assert_eq!(
+            bits.read_bits(&mut dst),
+            Err(Error::insufficient_data_in_source_buffer())
+        );
+        assert!(bits.read_octets::<Vec<u8>>(1).is_err());
+        assert!(bits.read_bits_u64(1).is_err());
+        assert_eq!(
+            bits.read_bits_with_offset(&mut dst, 9),
+            Err(Error::insufficient_space_in_destination_buffer())
+        );
+        assert_eq!(
+            bits.read_bits_with_offset_len(&mut dst, usize::MAX, 1),
+            Err(Error::insufficient_space_in_destination_buffer())
+        );
+        assert_eq!(dst, [0x55]);
+        bits.set_len(16);
+        assert_eq!(bits.read_bits_u64(8).unwrap(), 0xab);
+    }
+
+    check(asn1rs::rw::Bits::from(&[0, 0xab][..]));
+    #[cfg(feature = "bytes")]
+    check(asn1rs::protocol::per::unaligned::shared::SharedBits::from(
+        bytes::Bytes::from_static(&[0, 0xab]),
+    ));
+}
