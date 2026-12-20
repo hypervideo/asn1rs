@@ -11,6 +11,9 @@ asn_to_rust!(
     Initial ::= SEQUENCE { flag BOOLEAN, ... }
     Earlier ::= SEQUENCE { flag BOOLEAN, ..., first BOOLEAN }
     Latest ::= SEQUENCE { flag BOOLEAN, ..., first BOOLEAN, second BOOLEAN, third OCTET STRING }
+    Inner ::= SEQUENCE { value INTEGER (0..255), present BOOLEAN OPTIONAL }
+    Wrapped ::= SEQUENCE { flag BOOLEAN, ..., inner Inner }
+    Wrapper ::= SEQUENCE { nested Wrapped, tail INTEGER (0..255) }
     InitialOuter ::= SEQUENCE { nested Initial, tail INTEGER (0..255) }
     EarlierOuter ::= SEQUENCE { nested Earlier, tail INTEGER (0..255) }
     LatestOuter ::= SEQUENCE { nested Latest, tail INTEGER (0..255) }
@@ -122,5 +125,18 @@ fn nested_extensions_cannot_consume_the_enclosing_tail() {
     let data = [0xc3, 0x40, 2, 0x80];
     assert!(UperReader::from((&data[..], data.len() * 8))
         .read::<Earlier>()
+        .is_err());
+}
+
+#[test]
+fn a_short_open_type_cannot_borrow_a_bit_from_the_next_field() {
+    // The optional bitmap plus the eight-bit integer need nine bits.
+    let data = [0xc3, 0x40, 1, 0, 0xab];
+    assert!(UperReader::from((&data[..], data.len() * 8))
+        .read::<Wrapper>()
+        .is_err());
+    #[cfg(feature = "bytes")]
+    assert!(UperReader::from(bytes::Bytes::copy_from_slice(&data))
+        .read::<Wrapper>()
         .is_err());
 }
