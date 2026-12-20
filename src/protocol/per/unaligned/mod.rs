@@ -244,7 +244,12 @@ impl<T: BitRead> PackedRead for T {
             } else {
                 // 11.9.3.8: chunks of 16k multiples
                 let multiple = self.read_bits_u64(6)?;
-                Ok(LENGTH_16K * multiple.min(u64::from(MAX_FRAGMENTS)))
+                if !(1..=u64::from(MAX_FRAGMENTS)).contains(&multiple) {
+                    return Err(
+                        ErrorKind::SizeNotInRange(multiple, 1, u64::from(MAX_FRAGMENTS)).into(),
+                    );
+                }
+                Ok(LENGTH_16K * multiple)
             }
         }
     }
