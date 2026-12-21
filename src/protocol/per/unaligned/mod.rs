@@ -133,7 +133,16 @@ pub trait ScopedBitRead: BitRead {
         let original_pos = self.pos();
         self.set_pos(pos);
         let result = f(self);
-        self.set_pos(original_pos);
+        // A shortened scope can hide the saved cursor. Lift the clamp
+        // only while restoring it, after the callback has finished.
+        let visible = self.len();
+        if original_pos > visible {
+            self.set_len(original_pos);
+            self.set_pos(original_pos);
+            self.set_len(visible);
+        } else {
+            self.set_pos(original_pos);
+        }
         result
     }
 }
