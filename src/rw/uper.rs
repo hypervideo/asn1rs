@@ -1027,13 +1027,22 @@ impl<B: ScopedBitRead> UperReader<B> {
             return self.read_whole_sub_slice(length as usize, contiguous);
         }
 
+        self.read_fragmented_open_type(start, fragmented)
+    }
+
+    #[inline(never)]
+    fn read_fragmented_open_type<T>(
+        &mut self,
+        start: usize,
+        decode: impl FnOnce(&mut UperReader<Bits<'_>>) -> Result<T, Error>,
+    ) -> Result<T, Error> {
         // Let the OCTET STRING decoder consume the complete fragment chain,
         // including a zero-length terminator for an exact multiple.
         self.bits.set_pos(start);
         let data = self.bits.read_octetstring(None, None, false)?;
         let mut nested = UperReader::from(Bits::from(data.as_slice()));
         nested.open_type_depth = self.open_type_depth + 1;
-        let result = fragmented(&mut nested);
+        let result = decode(&mut nested);
         #[cfg(feature = "descriptive-deserialize-errors")]
         self.scope_description.extend(nested.scope_description);
         result

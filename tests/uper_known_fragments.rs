@@ -8,6 +8,10 @@ asn_to_rust!(
     Outer ::= SEQUENCE { nested Fixed, tail INTEGER (0..255) }
     LargeChoice ::= CHOICE { small BOOLEAN, ..., payload OCTET STRING }
     Envelope ::= SEQUENCE { selected LargeChoice, tail INTEGER (0..255) }
+    Trailing ::= [PER: TRAILING] OCTET STRING
+    TrailingChoice ::= CHOICE { small BOOLEAN, ..., payload Trailing }
+    Nested ::= SEQUENCE { flag BOOLEAN, ..., selected LargeChoice }
+    NestedOuter ::= SEQUENCE { nested Nested, tail INTEGER (0..255) }
     END"#
 );
 
@@ -54,5 +58,48 @@ fn fragmented_choice_reassembles_inner_lengths_across_boundaries() {
             assert_eq!(reader.read::<Envelope>().unwrap(), value);
             assert_eq!(reader.bits_remaining(), 0);
         }
+    }
+}
+
+#[test]
+fn fragmented_payload_still_forbids_trailing_octets() {
+    use asn1rs::protocol::per::ErrorKind;
+    // First extension choice, 16 KiB of content, then terminal length 0.
+    let mut data = vec![0x80, 0xc1];
+    data.resize(2 + 16384, 0x35);
+    data.push(0);
+    let mut reader = UperReader::from((&data[..], data.len() * 8));
+    assert_eq!(
+        reader.read::<TrailingChoice>().unwrap_err().kind(),
+        &ErrorKind::TrailingOctetStringInOpenType
+    );
+    #[cfg(feature = "bytes")]
+    {
+        let mut reader = UperReader::from(bytes::Bytes::copy_from_slice(&data));
+        assert_eq!(
+            reader.read::<TrailingChoice>().unwrap_err().kind(),
+            &ErrorKind::TrailingOctetStringInOpenType
+        );
+    }
+}
+
+#[test]
+fn fragmented_choice_inside_a_fragmented_sequence_extension() {
+    let value = NestedOuter {
+        nested: Nested {
+            flag: true,
+            selected: Some(LargeChoice::Payload(vec![0x35; 16385])),
+        },
+        tail: 0xab,
+    };
+    let (bits, data) = serialize_uper(&value);
+    let actual = deserialize_uper::<NestedOuter>(&data, bits);
+    assert_eq!(actual.tail, 0xab);
+    assert_eq!(actual.nested, value.nested);
+    #[cfg(feature = "bytes")]
+    {
+        let mut reader = UperReader::from(bytes::Bytes::copy_from_slice(&data));
+        assert_eq!(reader.read::<NestedOuter>().unwrap(), value);
+        assert!(reader.bits_remaining() < 8);
     }
 }
