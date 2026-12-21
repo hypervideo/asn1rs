@@ -18,10 +18,28 @@ pub(crate) fn copy_bits(
     dst_pos: usize,
     len: usize,
 ) -> Result<(), Error> {
-    if dst.len() * BYTE_LEN < dst_pos + len {
+    copy_bits_scoped(src, src.len() * BYTE_LEN, src_pos, dst, dst_pos, len)
+}
+
+#[inline]
+pub(super) fn copy_bits_scoped(
+    src: &[u8],
+    limit: usize,
+    src_pos: usize,
+    dst: &mut [u8],
+    dst_pos: usize,
+    len: usize,
+) -> Result<(), Error> {
+    debug_assert!(limit <= src.len() * BYTE_LEN);
+    if dst_pos > dst.len() * BYTE_LEN || len > dst.len() * BYTE_LEN - dst_pos {
         return Err(Error::insufficient_space_in_destination_buffer());
     }
-    if src.len() * BYTE_LEN < src_pos + len {
+    if src_pos > limit || len > limit - src_pos {
+        // A narrowed scope can hide a valid cursor. Empty reads still
+        // succeed there, just like read_bits_u64(0), without touching src.
+        if len == 0 && src_pos <= src.len() * BYTE_LEN {
+            return Ok(());
+        }
         return Err(Error::insufficient_data_in_source_buffer());
     }
     if len <= WORD_LEN {
