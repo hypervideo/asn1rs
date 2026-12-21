@@ -151,6 +151,13 @@ fn narrowing_the_visible_input_never_exposes_the_tail() {
         let mut dst = [0x55];
         bits.set_pos(8);
         bits.set_len(7);
+        // A peek at a visible bit must restore even a hidden position.
+        assert!(!bits.with_read_position_at(0, |b| b.read_bit()).unwrap());
+        assert_eq!(bits.pos(), 8);
+        assert_eq!(bits.len(), 7);
+        assert!(bits.with_read_position_at(8, |b| b.read_bit()).is_err());
+        assert_eq!(bits.pos(), 8);
+        assert_eq!(bits.len(), 7);
         assert_eq!(bits.remaining(), 0);
         assert_eq!(
             bits.read_bits(&mut dst),
