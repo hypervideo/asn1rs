@@ -261,3 +261,43 @@ fn requested_scope_cannot_exceed_the_backing_storage() {
         (bytes::Bytes::from_static(&[0xab]), usize::MAX),
     ));
 }
+
+#[test]
+fn hidden_cursor_allows_zero_width_reads_without_moving() {
+    use asn1rs::protocol::per::unaligned::ScopedBitRead;
+    fn check(mut bits: impl ScopedBitRead) {
+        for pos in [8, 9] {
+            bits.set_len(16);
+            bits.set_pos(pos);
+            bits.set_len(7);
+            bits.read_bits(&mut []).unwrap();
+            assert_eq!(bits.read_bits_u64(0).unwrap(), 0);
+            assert!(bits.read_octets::<Vec<u8>>(0).unwrap().is_empty());
+            assert_eq!(bits.pos(), pos);
+            assert_eq!(bits.len(), 7);
+        }
+    }
+
+    check(asn1rs::rw::Bits::from(&[0, 0xab][..]));
+    #[cfg(feature = "bytes")]
+    check(asn1rs::protocol::per::unaligned::shared::SharedBits::from(
+        bytes::Bytes::from_static(&[0, 0xab]),
+    ));
+}
+
+#[test]
+fn fragmented_bitmap_is_rejected_before_skipping_the_first_chunk() {
+    use asn1rs::protocol::per::unaligned::{buffer::BitBuffer, BitWrite};
+    use asn1rs::protocol::per::ErrorKind;
+    let mut bits = BitBuffer::default();
+    bits.write_bits_u64(0b111, 3).unwrap();
+    bits.write_bits(&[0xc1]).unwrap();
+    // Supply the whole 16K-bit bitmap and terminator, so truncation cannot
+    // make this pass if the length of the first fragment is accepted.
+    bits.write_bits(&[0; 2049]).unwrap();
+    let mut reader = UperReader::from((bits.content(), bits.bit_len()));
+    assert_eq!(
+        reader.read::<Initial>().unwrap_err().kind(),
+        &ErrorKind::SizeNotInRange(16384, 65, 16383)
+    );
+}
