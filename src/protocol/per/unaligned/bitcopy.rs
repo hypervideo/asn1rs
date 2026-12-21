@@ -35,6 +35,11 @@ pub(super) fn copy_bits_scoped(
         return Err(Error::insufficient_space_in_destination_buffer());
     }
     if src_pos > limit || len > limit - src_pos {
+        // A narrowed scope can hide a valid cursor. Empty reads still
+        // succeed there, just like read_bits_u64(0), without touching src.
+        if len == 0 && src_pos <= src.len() * BYTE_LEN {
+            return Ok(());
+        }
         return Err(Error::insufficient_data_in_source_buffer());
     }
     if len <= WORD_LEN {
