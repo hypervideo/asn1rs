@@ -1,0 +1,58 @@
+mod test_utils;
+use test_utils::*;
+
+asn_to_rust!(
+    r#"KnownFragments DEFINITIONS AUTOMATIC TAGS ::=
+    BEGIN
+    Fixed ::= SEQUENCE { flag BOOLEAN, ..., payload OCTET STRING (SIZE(16384)) }
+    Outer ::= SEQUENCE { nested Fixed, tail INTEGER (0..255) }
+    LargeChoice ::= CHOICE { small BOOLEAN, ..., payload OCTET STRING }
+    Envelope ::= SEQUENCE { selected LargeChoice, tail INTEGER (0..255) }
+    END"#
+);
+
+#[test]
+fn known_extension_consumes_terminal_length() {
+    let value = Outer {
+        nested: Fixed {
+            flag: true,
+            payload: Some(vec![0x35; 16384]),
+        },
+        tail: 0xab,
+    };
+    let (bits, data) = serialize_uper(&value);
+    // 10 header bits, fragment length, payload, zero terminator, tail.
+    assert_eq!(bits, 10 + 8 * (1 + 16384 + 1 + 1));
+    let decoded = deserialize_uper::<Outer>(&data, bits);
+    assert_eq!(decoded.tail, value.tail);
+    assert_eq!(decoded.nested.payload, value.nested.payload);
+    #[cfg(feature = "bytes")]
+    {
+        let mut reader = UperReader::from(bytes::Bytes::copy_from_slice(&data));
+        assert_eq!(reader.read::<Outer>().unwrap().tail, 0xab);
+        assert!(reader.bits_remaining() < 8);
+    }
+    // The payload alone is not a complete open type.
+    let mut reader = UperReader::from((&data[..], bits - 16));
+    assert!(reader.read::<Fixed>().is_err());
+}
+
+#[test]
+fn fragmented_choice_reassembles_inner_lengths_across_boundaries() {
+    for len in [16384 + 3, 65536 + 16384 + 7] {
+        let value = Envelope {
+            selected: LargeChoice::Payload((0..len).map(|n| n as u8).collect()),
+            tail: 0xab,
+        };
+        let (bits, data) = serialize_uper(&value);
+        let decoded = deserialize_uper::<Envelope>(&data, bits);
+        assert_eq!(decoded.tail, 0xab);
+        assert_eq!(decoded.selected, value.selected);
+        #[cfg(feature = "bytes")]
+        {
+            let mut reader = UperReader::from(bytes::Bytes::copy_from_slice(&data));
+            assert_eq!(reader.read::<Envelope>().unwrap(), value);
+            assert_eq!(reader.bits_remaining(), 0);
+        }
+    }
+}

@@ -1013,6 +1013,32 @@ impl<B: ScopedBitRead> UperReader<B> {
         result
     }
 
+    // Decode a contiguous open type in place. Fragment headers interrupt
+    // the payload, so only the fragmented path needs a separate reader.
+    #[inline]
+    fn read_open_type<T>(
+        &mut self,
+        contiguous: impl FnOnce(&mut Self) -> Result<T, Error>,
+        fragmented: impl FnOnce(&mut UperReader<Bits<'_>>) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let start = self.bits.pos();
+        let length = self.read_length_determinant(None, None)?;
+        if length < FRAGMENT_SIZE {
+            return self.read_whole_sub_slice(length as usize, contiguous);
+        }
+
+        // Let the OCTET STRING decoder consume the complete fragment chain,
+        // including a zero-length terminator for an exact multiple.
+        self.bits.set_pos(start);
+        let data = self.bits.read_octetstring(None, None, false)?;
+        let mut nested = UperReader::from(Bits::from(data.as_slice()));
+        nested.open_type_depth = self.open_type_depth + 1;
+        let result = fragmented(&mut nested);
+        #[cfg(feature = "descriptive-deserialize-errors")]
+        self.scope_description.extend(nested.scope_description);
+        result
+    }
+
     #[inline]
     pub fn read_whole_sub_slice<T, F: FnOnce(&mut Self) -> Result<T, Error>>(
         &mut self,
@@ -1300,8 +1326,8 @@ impl<B: ScopedBitRead> Reader for UperReader<B> {
         let result = self.scope_stashed(|r| {
             let index = r.read_choice_index(C::STD_VARIANT_COUNT, C::EXTENSIBLE)?;
             let result = if index >= C::STD_VARIANT_COUNT {
-                let length = r.read_length_determinant(None, None)?;
-                r.read_whole_sub_slice(length as usize, |r| Ok((index, C::read_content(index, r)?)))
+                r.read_open_type(|r| C::read_content(index, r), |r| C::read_content(index, r))
+                    .map(|content| (index, content))
             } else {
                 Ok((index, C::read_content(index, r)?))
             }
@@ -1333,8 +1359,18 @@ impl<B: ScopedBitRead> Reader for UperReader<B> {
 
         // unwrap: as opt-field this must and will return some value
         if self.read_bit_field_entry(true)?.unwrap() {
-            self.with_buffer(|w| w.scope_stashed(T::read_value))
-                .map(Some)
+            let open = self
+                .scope
+                .as_ref()
+                .is_some_and(Scope::encode_as_open_type_field);
+            self.scope_stashed(|r| {
+                if open {
+                    r.read_open_type(T::read_value, |nested| T::read_value(nested))
+                } else {
+                    T::read_value(r)
+                }
+            })
+            .map(Some)
         } else {
             Ok(None)
         }
