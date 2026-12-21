@@ -3,7 +3,7 @@ use crate::protocol::per::err::Error;
 use crate::protocol::per::err::ErrorKind;
 use crate::protocol::per::unaligned::buffer::BitBuffer;
 use crate::protocol::per::unaligned::BitWrite;
-use crate::protocol::per::unaligned::BYTE_LEN;
+use crate::protocol::per::unaligned::{BYTE_LEN, FRAGMENT_SIZE};
 use crate::protocol::per::PackedRead;
 use crate::protocol::per::PackedWrite;
 use asn1rs_model::asn::Charset;
@@ -249,6 +249,33 @@ impl Scope {
         }
     }
 
+    // X.691 11.9.3.4: only the short form encodes length minus one.
+    // Keep this separate from the normally small integer used for CHOICE.
+    fn read_bitmap_length(bits: &mut impl ScopedBitRead) -> Result<usize, Error> {
+        if !bits.read_bit()? {
+            return Ok(bits.read_bits_u64(6)? as usize + 1);
+        }
+        let n = bits.read_length_determinant(None, None)?;
+        // Older asn1rs writers send a byte count followed by the unsigned
+        // integer n-1. A standard long length is always at least 65.
+        if (1..=8).contains(&n) {
+            let last = bits.read_bits_u64(n as usize * BYTE_LEN)?;
+            if last < 64 {
+                return Err(ErrorKind::SizeNotInRange(last, 64, u64::MAX).into());
+            }
+            return usize::try_from(last)
+                .ok()
+                .and_then(|i| i.checked_add(1))
+                .ok_or_else(|| ErrorKind::ValueExceedsMaxInt.into());
+        }
+        // The scope stores a contiguous bitmap. Never interpret a fragment's
+        // continuation length as the first open type.
+        if !(65..FRAGMENT_SIZE).contains(&n) {
+            return Err(ErrorKind::SizeNotInRange(n, 65, FRAGMENT_SIZE - 1).into());
+        }
+        Ok(n as usize)
+    }
+
     /// Reads the presence flag and the bit-field of the extension fields, once the first of them
     /// is reached. This happens at most once per sequence, so it is kept out of the code that is
     /// inlined for every field.
@@ -261,11 +288,8 @@ impl Scope {
         number_of_ext_fields: usize,
     ) -> Result<Scope, Error> {
         if bits.with_read_position_at(ext_bit_pos, |b| b.read_bit())? {
-            let read_number_of_ext_fields = usize::try_from(bits.read_normally_small_length()?)
-                .ok()
-                .and_then(|n| n.checked_add(1))
-                .ok_or(ErrorKind::ValueExceedsMaxInt)?;
-            if bits.pos() > bits.len() || read_number_of_ext_fields > bits.remaining() {
+            let read_number_of_ext_fields = Self::read_bitmap_length(bits)?;
+            if read_number_of_ext_fields > bits.remaining() {
                 return Err(ErrorKind::EndOfStream.into());
             }
             if read_number_of_ext_fields > number_of_ext_fields {
@@ -847,6 +871,7 @@ impl From<bytes::Bytes> for UperReader<SharedBits> {
 impl<B: ScopedBitRead> UperReader<B> {
     // X.691 19.8-19.9: each present addition beyond the local schema is
     // an open type. Consume it before returning to the enclosing value.
+    #[inline(never)]
     fn finish_extensions(&mut self) -> Result<(), Error> {
         // A schema ending in the marker had no additions to trigger the
         // lazy bitmap read while decoding its fields.
@@ -868,25 +893,31 @@ impl<B: ScopedBitRead> UperReader<B> {
             )?);
         }
         if let Some(Scope::AllBitField(remaining)) = &mut self.scope {
-            for pos in remaining {
+            let flags = remaining.clone();
+            remaining.start = remaining.end;
+            for pos in flags {
                 if !self.bits.with_read_position_at(pos, |b| b.read_bit())? {
                     continue;
                 }
                 loop {
-                    let octets = self.bits.read_length_determinant(None, None)? as usize;
-                    if self.bits.pos() > self.bits.len()
-                        || octets > self.bits.remaining() / BYTE_LEN
-                    {
-                        return Err(ErrorKind::EndOfStream.into());
-                    }
-                    self.bits.set_pos(self.bits.pos() + octets * BYTE_LEN);
-                    if octets < 16 * 1024 {
+                    let octets = self.read_length_determinant(None, None)?;
+                    let end = self.octet_end(octets as usize)?;
+                    self.bits.set_pos(end);
+                    if octets < FRAGMENT_SIZE {
                         break;
                     }
                 }
             }
         }
         Ok(())
+    }
+
+    #[inline]
+    fn octet_end(&self, octets: usize) -> Result<usize, Error> {
+        if self.bits.pos() > self.bits.len() || octets > self.bits.remaining() / BYTE_LEN {
+            return Err(ErrorKind::EndOfStream.into());
+        }
+        Ok(self.bits.pos() + octets * BYTE_LEN)
     }
 
     #[inline]
@@ -988,10 +1019,7 @@ impl<B: ScopedBitRead> UperReader<B> {
         length_bytes: usize,
         f: F,
     ) -> Result<T, Error> {
-        if self.bits.pos() > self.bits.len() || length_bytes > self.bits.remaining() / BYTE_LEN {
-            return Err(ErrorKind::EndOfStream.into());
-        }
-        let write_position = self.bits.pos() + (length_bytes * BYTE_LEN);
+        let write_position = self.octet_end(length_bytes)?;
         let write_original = self.bits.len();
         self.bits.set_len(write_position);
         self.open_type_depth += 1;
@@ -1609,6 +1637,8 @@ impl<B: ScopedBitRead> Reader for UperReader<B> {
 
     #[inline]
     fn read_null<C: null::Constraint>(&mut self) -> Result<Null, Self::Error> {
+        // NULL has no payload but still advances the sequence field count.
+        self.read_bit_field_entry(false)?;
         Ok(Null)
     }
 }

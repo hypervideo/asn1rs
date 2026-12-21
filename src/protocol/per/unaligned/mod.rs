@@ -11,13 +11,13 @@ pub mod slice;
 
 pub const BYTE_LEN: usize = 8;
 
-const FRAGMENT_SIZE: u64 = 16 * 1024;
+pub(crate) const FRAGMENT_SIZE: u64 = 16 * 1024;
 const MAX_FRAGMENTS: u8 = 4  /* 11.9.3.8, NOTE */ ;
 const MIN_FRAGMENT_SIZE: u64 = FRAGMENT_SIZE;
 const MAX_FRAGMENTS_SIZE: u64 = FRAGMENT_SIZE * MAX_FRAGMENTS as u64;
 
 const LENGTH_127: u64 = 127;
-const LENGTH_16K: u64 = 16 * 1024;
+const LENGTH_16K: u64 = FRAGMENT_SIZE;
 const LENGTH_64K: u64 = 64 * 1024;
 
 const SMALL_NON_NEGATIVE_NUMBER: u64 = 64;
@@ -88,16 +88,17 @@ pub trait BitRead {
     }
 }
 
-// Check the destination first, as copy_bits does, even if the source is short.
+// The visible length is bounded by the backing slice at construction
+// and by set_len. Check it once, then use the same kernels as raw slices.
 #[inline]
-fn check_scoped_read(remaining: usize, dst: &[u8], offset: usize, len: usize) -> Result<(), Error> {
-    if offset > dst.len() * BYTE_LEN || len > dst.len() * BYTE_LEN - offset {
-        return Err(Error::insufficient_space_in_destination_buffer());
-    }
-    if len > remaining {
+fn read_scoped_u64(src: &[u8], pos: &mut usize, limit: usize, bits: usize) -> Result<u64, Error> {
+    ensure_u64_bit_len(bits)?;
+    if bits > limit.saturating_sub(*pos) {
         return Err(Error::insufficient_data_in_source_buffer());
     }
-    Ok(())
+    let value = bitcopy::read_u64(src, *pos, bits);
+    *pos += bits;
+    Ok(value)
 }
 
 pub trait ScopedBitRead: BitRead {

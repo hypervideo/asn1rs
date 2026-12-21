@@ -30,7 +30,7 @@ impl From<Bytes> for SharedBits {
 
 impl From<(Bytes, usize)> for SharedBits {
     fn from((bytes, len): (Bytes, usize)) -> Self {
-        debug_assert!(len <= bytes.len() * BYTE_LEN);
+        let len = len.min(bytes.len() * BYTE_LEN);
         Self { bytes, pos: 0, len }
     }
 }
@@ -52,22 +52,21 @@ impl BitRead for SharedBits {
         dst_bit_offset: usize,
         dst_bit_len: usize,
     ) -> Result<(), Error> {
-        super::check_scoped_read(self.remaining(), dst, dst_bit_offset, dst_bit_len)?;
-        BitRead::read_bits_with_offset_len(
-            &mut (&self.bytes[..], &mut self.pos),
+        super::bitcopy::copy_bits_scoped(
+            &self.bytes,
+            self.len,
+            self.pos,
             dst,
             dst_bit_offset,
             dst_bit_len,
-        )
+        )?;
+        self.pos += dst_bit_len;
+        Ok(())
     }
 
     #[inline]
     fn read_bits_u64(&mut self, bit_len: usize) -> Result<u64, Error> {
-        if bit_len > self.remaining() {
-            super::ensure_u64_bit_len(bit_len)?;
-            return Err(Error::insufficient_data_in_source_buffer());
-        }
-        BitRead::read_bits_u64(&mut (&self.bytes[..], &mut self.pos), bit_len)
+        super::read_scoped_u64(&self.bytes, &mut self.pos, self.len, bit_len)
     }
 
     #[inline]
