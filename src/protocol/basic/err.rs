@@ -1,4 +1,5 @@
 use asn1rs_model::asn::Tag;
+#[cfg(not(target_arch = "wasm32"))]
 use backtrace::Backtrace;
 use std::fmt::{Debug, Display, Formatter};
 use std::ops::Range;
@@ -60,9 +61,13 @@ impl Debug for Error {
 impl Display for Error {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         writeln!(f, "{}", self.0.kind)?;
-        let mut backtrace = self.0.backtrace.clone();
-        backtrace.resolve();
-        writeln!(f, "{backtrace:?}")
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let mut backtrace = self.0.backtrace.clone();
+            backtrace.resolve();
+            writeln!(f, "{backtrace:?}")?;
+        }
+        Ok(())
     }
 }
 
@@ -75,6 +80,7 @@ impl std::error::Error for Error {
 #[derive(Debug)]
 pub(crate) struct Inner {
     pub(crate) kind: ErrorKind,
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) backtrace: Backtrace,
 }
 
@@ -83,6 +89,7 @@ impl From<ErrorKind> for Inner {
     fn from(kind: ErrorKind) -> Self {
         Self {
             kind,
+            #[cfg(not(target_arch = "wasm32"))]
             backtrace: Backtrace::new_unresolved(),
         }
     }
