@@ -9,6 +9,8 @@ asn_to_rust!(
     r#"ExtensionCompatibility DEFINITIONS AUTOMATIC TAGS ::=
     BEGIN
     Initial ::= SEQUENCE { flag BOOLEAN, ... }
+    NullRoot ::= SEQUENCE { flag BOOLEAN, empty NULL, ... }
+    NullOuter ::= SEQUENCE { nested NullRoot, tail INTEGER (0..255) }
     Earlier ::= SEQUENCE { flag BOOLEAN, ..., first BOOLEAN }
     Latest ::= SEQUENCE { flag BOOLEAN, ..., first BOOLEAN, second BOOLEAN, third OCTET STRING }
     Inner ::= SEQUENCE { value INTEGER (0..255), present BOOLEAN OPTIONAL }
@@ -173,5 +175,89 @@ fn narrowing_the_visible_input_never_exposes_the_tail() {
     #[cfg(feature = "bytes")]
     check(asn1rs::protocol::per::unaligned::shared::SharedBits::from(
         bytes::Bytes::from_static(&[0, 0xab]),
+    ));
+}
+
+#[test]
+fn mandatory_null_counts_as_a_root_field_without_consuming_a_bit() {
+    let data = [0xc3, 1, 1, 0x80, 0xab];
+    let outer = deserialize_uper::<NullOuter>(&data, 40);
+    assert_eq!(outer.tail, 0xab);
+    #[cfg(feature = "bytes")]
+    {
+        let mut reader = UperReader::from(bytes::Bytes::copy_from_slice(&data));
+        assert_eq!(reader.read::<NullOuter>().unwrap().tail, 0xab);
+        assert_eq!(reader.bits_remaining(), 0);
+    }
+}
+
+#[test]
+fn bitmap_length_changes_encoding_after_64_additions() {
+    use asn1rs::protocol::per::unaligned::{buffer::BitBuffer, BitWrite};
+
+    // Independent vectors. Only the final addition is present. The last case
+    // is the older asn1rs integer encoding of 65 - 1.
+    for (count, header, width) in [
+        (64, 63, 7),
+        (65, 0x141, 9),
+        (127, 0x17f, 9),
+        (128, 0x18080, 17),
+        (65, 0x10140, 17),
+    ] {
+        let mut bits = BitBuffer::default();
+        bits.write_bits_u64(3, 2).unwrap();
+        bits.write_bits_u64(header, width).unwrap();
+        for _ in 1..count {
+            bits.write_bit(false).unwrap();
+        }
+        bits.write_bit(true).unwrap();
+        bits.write_bits(&[1, 0x80, 0xab]).unwrap();
+        let outer = deserialize_uper::<EarlierOuter>(bits.content(), bits.bit_len());
+        assert_eq!(outer.nested.first, None);
+        assert_eq!(outer.tail, 0xab);
+        #[cfg(feature = "bytes")]
+        {
+            let mut reader = UperReader::from(bytes::Bytes::copy_from_slice(bits.content()));
+            assert_eq!(reader.read::<InitialOuter>().unwrap().tail, 0xab);
+            assert!(reader.bits_remaining() < 8);
+        }
+    }
+}
+
+#[test]
+fn truncated_or_invalid_bitmap_lengths_fail() {
+    use asn1rs::protocol::per::unaligned::{buffer::BitBuffer, BitWrite};
+    // A long length cannot be zero or 64. A legacy integer must represent
+    // at least 65 flags. In all cases the actual bitmap must fit the input.
+    for (header, width) in [
+        (0x100, 9),
+        (0x140, 9),
+        (0x10102, 17),
+        (0x141, 9),
+        (0x180, 9),
+    ] {
+        let mut bits = BitBuffer::default();
+        bits.write_bits_u64(3, 2).unwrap();
+        bits.write_bits_u64(header, width).unwrap();
+        bits.write_bits_u64(0, 32).unwrap();
+        assert!(UperReader::from((bits.content(), bits.bit_len()))
+            .read::<Initial>()
+            .is_err());
+    }
+}
+
+#[test]
+fn requested_scope_cannot_exceed_the_backing_storage() {
+    use asn1rs::protocol::per::unaligned::ScopedBitRead;
+    fn check(mut bits: impl ScopedBitRead) {
+        assert_eq!(bits.remaining(), 8);
+        assert!(bits.read_bits_u64(9).is_err());
+        assert!(bits.read_bits(&mut [0; 2]).is_err());
+        assert_eq!(bits.read_bits_u64(8).unwrap(), 0xab);
+    }
+    check(asn1rs::rw::Bits::from((&[0xab][..], usize::MAX)));
+    #[cfg(feature = "bytes")]
+    check(asn1rs::protocol::per::unaligned::shared::SharedBits::from(
+        (bytes::Bytes::from_static(&[0xab]), usize::MAX),
     ));
 }
