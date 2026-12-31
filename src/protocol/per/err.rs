@@ -107,6 +107,9 @@ pub enum ErrorKind {
     /// An OCTET STRING with the PER encoding instruction `[PER: TRAILING]` is part of an open type,
     /// such as an extension addition, which is not supported
     TrailingOctetStringInOpenType,
+    /// More fragmented open types are nested within each other than this limit, which is
+    /// [`UperReader::MAX_NESTED_FRAGMENTED_OPEN_TYPES`](crate::rw::UperReader::MAX_NESTED_FRAGMENTED_OPEN_TYPES)
+    NestedFragmentedOpenTypesExceedLimit(usize),
 }
 
 impl Error {
@@ -240,6 +243,11 @@ impl std::fmt::Display for ErrorKind {
                 f,
                 "An OCTET STRING with [PER: TRAILING] is not supported within an open type"
             ),
+            Self::NestedFragmentedOpenTypesExceedLimit(limit) => write!(
+                f,
+                "More than {} fragmented open types are nested within each other",
+                limit
+            ),
         }
     }
 }
@@ -287,6 +295,9 @@ impl PartialEq for ErrorKind {
             Self::TrailingOctetStringNotLast => matches!(other, Self::TrailingOctetStringNotLast),
             Self::TrailingOctetStringInOpenType => {
                 matches!(other, Self::TrailingOctetStringInOpenType)
+            }
+            Self::NestedFragmentedOpenTypesExceedLimit(a) => {
+                matches!(other, Self::NestedFragmentedOpenTypesExceedLimit(oa) if a == oa)
             }
         }
     }

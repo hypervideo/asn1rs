@@ -869,6 +869,12 @@ impl From<bytes::Bytes> for UperReader<SharedBits> {
 }
 
 impl<B: ScopedBitRead> UperReader<B> {
+    /// How many fragmented open types can be nested within each other.
+    ///
+    /// Each of them keeps a copy of its content in memory until that content is read, so without a
+    /// limit, a short encoding of a recursive type could take up memory many times its size.
+    pub const MAX_NESTED_FRAGMENTED_OPEN_TYPES: usize = 16;
+
     // X.691 19.8-19.9: each present addition beyond the local schema is
     // an open type. Consume it before returning to the enclosing value.
     #[inline(never)]
@@ -1036,6 +1042,14 @@ impl<B: ScopedBitRead> UperReader<B> {
         start: usize,
         decode: impl FnOnce(&mut UperReader<Bits<'_>>) -> Result<T, Error>,
     ) -> Result<T, Error> {
+        // An open type is at least as long as the open types that it contains, so those around a
+        // fragmented one are fragmented as well, and each of them holds a copy of its content.
+        if self.open_type_depth >= Self::MAX_NESTED_FRAGMENTED_OPEN_TYPES {
+            return Err(ErrorKind::NestedFragmentedOpenTypesExceedLimit(
+                Self::MAX_NESTED_FRAGMENTED_OPEN_TYPES,
+            )
+            .into());
+        }
         // Let the OCTET STRING decoder consume the complete fragment chain,
         // including a zero-length terminator for an exact multiple.
         self.bits.set_pos(start);

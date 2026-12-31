@@ -12,6 +12,7 @@ asn_to_rust!(
     TrailingChoice ::= CHOICE { small BOOLEAN, ..., payload Trailing }
     Nested ::= SEQUENCE { flag BOOLEAN, ..., selected LargeChoice }
     NestedOuter ::= SEQUENCE { nested Nested, tail INTEGER (0..255) }
+    Node ::= SEQUENCE { flag BOOLEAN, ..., children SEQUENCE OF Node, payload OCTET STRING }
     END"#
 );
 
@@ -102,4 +103,36 @@ fn fragmented_choice_inside_a_fragmented_sequence_extension() {
         assert_eq!(reader.read::<NestedOuter>().unwrap(), value);
         assert!(reader.bits_remaining() < 8);
     }
+}
+
+#[test]
+fn nesting_of_fragmented_open_types_is_limited() {
+    use asn1rs::protocol::per::ErrorKind;
+    let limit = UperReader::<Bits>::MAX_NESTED_FRAGMENTED_OPEN_TYPES;
+    // The payload of the innermost node is the first fragmented open type.
+    let mut value = Node {
+        flag: true,
+        children: Some(Vec::new()),
+        payload: Some(vec![0x35; 16384]),
+    };
+    for _ in 1..limit {
+        value = Node {
+            flag: true,
+            children: Some(vec![value]),
+            payload: None,
+        };
+    }
+    let (bits, data) = serialize_uper(&value);
+    assert_eq!(deserialize_uper::<Node>(&data, bits), value);
+
+    let (bits, data) = serialize_uper(&Node {
+        flag: true,
+        children: Some(vec![value]),
+        payload: None,
+    });
+    let mut reader = UperReader::from((&data[..], bits));
+    assert_eq!(
+        reader.read::<Node>().unwrap_err().kind(),
+        &ErrorKind::NestedFragmentedOpenTypesExceedLimit(limit)
+    );
 }
