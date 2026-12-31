@@ -621,7 +621,7 @@ impl Writer for UperWriter {
         let present = C::DEFAULT_VALUE.ne(value);
         self.write_bit_field_entry(true, present)?;
         if present {
-            self.scope_stashed(|w| T::write_value(w, value))
+            self.with_buffer(|w| w.scope_stashed(|w| T::write_value(w, value)))
         } else {
             Ok(())
         }
@@ -1351,7 +1351,7 @@ impl<B: ScopedBitRead> Reader for UperReader<B> {
 
         // unwrap: as opt-field this must and will return some value
         if self.read_bit_field_entry(true)?.unwrap() {
-            self.scope_stashed(T::read_value)
+            self.with_buffer(|r| r.scope_stashed(T::read_value))
         } else {
             Ok(C::DEFAULT_VALUE.to_owned())
         }
