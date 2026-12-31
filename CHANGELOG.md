@@ -60,6 +60,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
    an extensible size. Before, longer ones were decoded to a wrong value without an error. A multiple
    of 16384 up to 65536 was decoded correctly, but lacked the
    empty last fragment, so earlier versions can't exchange those with this one
+ - UPER encodes and decodes a `BIT STRING` of 16384 bits or more. Before, the writer left out
+   fragments, and the reader failed, panicked or returned a wrong value
  - Reading a bit at the end of a `(&[u8], &mut usize)` returns `EndOfStream` instead of panicking
  - `write_2s_compliment_binary_integer` returns an error for bit lengths above 64 instead of
    underflowing

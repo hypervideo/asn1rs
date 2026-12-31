@@ -25,6 +25,16 @@ asn_to_rust!(
         abc BIT STRING (SIZE(4..6,...))
     }
     
+    UnconstrainedFollowed ::= SEQUENCE {
+        abc BIT STRING,
+        next INTEGER (0..255)
+    }
+
+    LargeConstrainedFollowed ::= SEQUENCE {
+        abc BIT STRING (SIZE(0..60000)),
+        next INTEGER (0..255)
+    }
+
     SomeContainer ::= SEQUENCE {
         some-value BIT STRING {
             very-important-flag  (0),
@@ -138,6 +148,65 @@ fn test_extensible_extended_7() {
         &[0x87, 0x56, 0xAC],
         &BasicConstrainedExtensible {
             abc: BitVec::from_bytes(vec![0b1010_1101, 0b0101_1000], 14),
+        },
+    );
+}
+
+#[test]
+fn test_unconstrained_fragments() {
+    // The length determinant of every fragment, and how many bits follow it.
+    let cases: [&[(&[u8], usize)]; 6] = [
+        &[(&[0xBF, 0xF8], 16376)],
+        &[(&[0xC1], 16384), (&[0x00], 0)],
+        &[(&[0xC1], 16384), (&[0x8E, 0x20], 3616)],
+        &[(&[0xC4], 65536), (&[0x00], 0)],
+        &[(&[0xC4], 65536), (&[0xC2], 32768), (&[0x08], 8)],
+        &[(&[0xC4], 65536), (&[0xC4], 65536), (&[0x91, 0x70], 4464)],
+    ];
+    for fragments in cases {
+        let mut bits = Vec::new();
+        let mut bytes = Vec::new();
+        for (length_determinant, bit_len) in fragments {
+            let start = bits.len();
+            bits.extend((start..start + bit_len / 8).map(|byte| (byte % 251) as u8));
+            bytes.extend_from_slice(length_determinant);
+            bytes.extend_from_slice(&bits[start..]);
+        }
+        bytes.push(0xA5);
+        serialize_and_deserialize_uper(
+            8 * bytes.len(),
+            &bytes,
+            &UnconstrainedFollowed {
+                abc: BitVec::from_all_bytes(bits),
+                next: 0xA5,
+            },
+        );
+    }
+}
+
+#[test]
+fn test_unconstrained_last_fragment_ends_within_a_byte() {
+    // One bit follows the first fragment.
+    let bytes = [&[0xC1][..], &[0x5A; 2048], &[0x01, 0x80]].concat();
+    serialize_and_deserialize_uper(
+        8 * (1 + 2048 + 1) + 1,
+        &bytes,
+        &Unconstrained {
+            abc: BitVec::from_bytes([&[0x5A; 2048][..], &[0x80]].concat(), 16385),
+        },
+    );
+}
+
+#[test]
+fn test_large_constrained_is_not_fragmented() {
+    let bits = vec![0x5A; 2500];
+    let bytes = [&20000_u16.to_be_bytes()[..], &bits, &[0xA5]].concat();
+    serialize_and_deserialize_uper(
+        8 * bytes.len(),
+        &bytes,
+        &LargeConstrainedFollowed {
+            abc: BitVec::from_all_bytes(bits),
+            next: 0xA5,
         },
     );
 }
