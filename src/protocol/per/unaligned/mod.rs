@@ -14,7 +14,6 @@ pub const BYTE_LEN: usize = 8;
 pub(crate) const FRAGMENT_SIZE: u64 = 16 * 1024;
 const MAX_FRAGMENTS: u8 = 4  /* 11.9.3.8, NOTE */ ;
 const MIN_FRAGMENT_SIZE: u64 = FRAGMENT_SIZE;
-const MAX_FRAGMENTS_SIZE: u64 = FRAGMENT_SIZE * MAX_FRAGMENTS as u64;
 
 const LENGTH_127: u64 = 127;
 const LENGTH_16K: u64 = FRAGMENT_SIZE;
@@ -308,7 +307,7 @@ impl<T: BitRead> PackedRead for T {
         // let lower_bound = const_unwrap_or!(lower_bound_size, 0);
         let upper_bound = const_unwrap_or!(upper_bound_size, i64::MAX as u64);
 
-        let (mut bit_len, fragmentation_possible) = if extensible && self.read_bit()? {
+        let (mut fragment_len, fragmentation_possible) = if extensible && self.read_bit()? {
             // 16.6
             // self.read_semi_constrained_whole_number(0)
             // self.read_non_negative_binary_integer(0, MAX) + lb  | lb=0=>MIN for unsigned
@@ -329,35 +328,27 @@ impl<T: BitRead> PackedRead for T {
             (upper_bound, false)
         } else {
             // 16.11
+            // The writer only fragments lengths without bounds.
             (
                 self.read_length_determinant(lower_bound_size, upper_bound_size)?,
-                true,
+                const_is_none!(lower_bound_size) && const_is_none!(upper_bound_size),
             )
         };
 
-        let mut byte_len = (bit_len + 7) / 8;
-        let mut buffer = vec![0u8; byte_len as usize];
-        self.read_bits_with_len(&mut buffer[..], bit_len as usize)?;
+        // A bounded length can be far beyond the end of the input. `vec!` gets zeroed memory from the
+        // allocator, so unlike with `resize`, that memory isn't touched before the read fails.
+        let mut buffer = vec![0u8; fragment_len.div_ceil(BYTE_LEN as u64) as usize];
+        self.read_bits_with_len(&mut buffer, fragment_len as usize)?;
+        let mut bit_len = fragment_len;
 
-        // fragmentation?
-        if fragmentation_possible && bit_len >= LENGTH_16K {
-            loop {
-                let ext_bit_len = self.read_length_determinant(None, None)?;
-                let ext_byte_len = byte_len - ((bit_len + ext_bit_len) + 7) / 8;
-                buffer.extend(core::iter::repeat(0x00).take(ext_byte_len as usize));
-                self.read_bits_with_offset_len(
-                    &mut buffer[..],
-                    bit_len as usize,
-                    ext_bit_len as usize,
-                )?;
-
-                bit_len += ext_bit_len;
-                byte_len += ext_bit_len;
-
-                if ext_bit_len < LENGTH_16K {
-                    break;
-                }
-            }
+        while fragmentation_possible && fragment_len >= LENGTH_16K {
+            fragment_len = self.read_length_determinant(None, None)?;
+            buffer.resize(
+                (bit_len + fragment_len).div_ceil(BYTE_LEN as u64) as usize,
+                0,
+            );
+            self.read_bits_with_offset_len(&mut buffer, bit_len as usize, fragment_len as usize)?;
+            bit_len += fragment_len;
         }
 
         Ok((buffer, bit_len))
@@ -679,19 +670,18 @@ impl<T: BitWrite> PackedWrite for T {
         let lower_bound = const_unwrap_or!(lower_bound_size, 0);
         let upper_bound = const_unwrap_or!(upper_bound_size, i64::MAX as u64);
         let length = len;
-        let fragmented = length > MAX_FRAGMENTS_SIZE;
         let out_of_range = length < lower_bound || length > upper_bound;
 
         if extensible {
             self.write_bit(out_of_range)?;
         }
 
-        if out_of_range {
+        let mut fragment_size = if out_of_range {
             if extensible {
                 // 16.6
                 // self.read_semi_constrained_whole_number(0)
                 // self.read_non_negative_binary_integer(0, MAX) + lb  | lb=0=>MIN for unsigned
-                self.write_length_determinant(None, None, length)?;
+                self.write_length_determinant(None, None, length)?
             } else {
                 return Err(ErrorKind::SizeNotInRange(length, lower_bound, upper_bound).into());
             }
@@ -707,37 +697,27 @@ impl<T: BitWrite> PackedWrite for T {
             && upper_bound < LENGTH_64K
         {
             // 16.10
+            None
         } else {
             // 16.11
-            self.write_length_determinant(lower_bound_size, upper_bound_size, length)?;
-        }
+            self.write_length_determinant(lower_bound_size, upper_bound_size, length)?
+        };
 
+        let mut written_bits = 0;
+        while let Some(fragment_len) = fragment_size {
+            self.write_bits_with_offset_len(
+                src,
+                (offset + written_bits) as usize,
+                fragment_len as usize,
+            )?;
+            written_bits += fragment_len;
+            fragment_size = self.write_length_determinant(None, None, length - written_bits)?;
+        }
         self.write_bits_with_offset_len(
             src,
-            offset as usize,
-            MAX_FRAGMENTS_SIZE.min(length) as usize,
-        )?;
-
-        if fragmented {
-            let mut written_bits = MAX_FRAGMENTS_SIZE;
-            loop {
-                let fragment_size = (length - written_bits).min(MAX_FRAGMENTS_SIZE);
-                let fragment_size = fragment_size - (fragment_size % MIN_FRAGMENT_SIZE);
-                self.write_length_determinant(None, None, fragment_size)?;
-                self.write_bits_with_offset_len(
-                    src,
-                    (offset + written_bits) as usize,
-                    fragment_size as usize,
-                )?;
-                written_bits += fragment_size;
-
-                if fragment_size < MIN_FRAGMENT_SIZE {
-                    break;
-                }
-            }
-        }
-
-        Ok(())
+            (offset + written_bits) as usize,
+            (length - written_bits) as usize,
+        )
     }
 
     /// ITU-T X.691 | ISO/IEC 8825-2:2015, chapter 17
