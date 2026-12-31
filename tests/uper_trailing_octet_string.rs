@@ -53,6 +53,13 @@ asn_to_rust!(
         number INTEGER (0..7)
     }
 
+    Item ::= CHOICE {
+        number INTEGER (0..127),
+        payload Payload
+    }
+
+    Items ::= SEQUENCE OF Item
+
     InExtension ::= SEQUENCE {
         number INTEGER (0..7),
         ...,
@@ -198,6 +205,21 @@ fn nothing_may_follow_trailing_octets() {
             number: 3,
         })
         .unwrap_err();
+    assert_eq!(&ErrorKind::TrailingOctetStringNotLast, error.kind());
+}
+
+#[test]
+fn no_fragment_may_follow_trailing_octets() {
+    // The last fragment of 16K + 1 items ends in the trailing octets.
+    let mut items = vec![Item::Number(1); 16 * 1024];
+    items.push(Item::Payload(Payload(vec![1, 2])));
+    let (bits, data) = serialize_uper(&Items(items.clone()));
+    assert_eq!(Items(items.clone()), deserialize_uper(&data, bits));
+
+    // An empty fragment follows the last one of 16K items.
+    items.remove(0);
+    let mut writer = UperWriter::default();
+    let error = writer.write(&Items(items)).unwrap_err();
     assert_eq!(&ErrorKind::TrailingOctetStringNotLast, error.kind());
 }
 
