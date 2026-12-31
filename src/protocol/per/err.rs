@@ -1,6 +1,5 @@
+use crate::backtrace::Backtrace;
 use asn1rs_model::asn::Charset;
-#[cfg(not(target_arch = "wasm32"))]
-use backtrace::Backtrace;
 use std::string::FromUtf8Error;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -86,12 +85,11 @@ pub enum ErrorKind {
     FromUtf8Error(FromUtf8Error),
     InvalidString(Charset, char, usize),
     UnsupportedOperation(String),
-    InsufficientSpaceInDestinationBuffer(#[cfg(not(target_arch = "wasm32"))] Backtrace),
-    InsufficientDataInSourceBuffer(#[cfg(not(target_arch = "wasm32"))] Backtrace),
+    InsufficientSpaceInDestinationBuffer(Backtrace),
+    InsufficientDataInSourceBuffer(Backtrace),
     LengthDeterminantExceedsLimit {
         length: usize,
         limit: usize,
-        #[cfg(not(target_arch = "wasm32"))]
         backtrace: Backtrace,
     },
     InvalidChoiceIndex(u64, u64),
@@ -124,21 +122,13 @@ impl Error {
     #[cold]
     #[inline(never)]
     pub fn insufficient_space_in_destination_buffer() -> Self {
-        ErrorKind::InsufficientSpaceInDestinationBuffer(
-            #[cfg(not(target_arch = "wasm32"))]
-            Backtrace::new_unresolved(),
-        )
-        .into()
+        ErrorKind::InsufficientSpaceInDestinationBuffer(Backtrace::new_unresolved()).into()
     }
 
     #[cold]
     #[inline(never)]
     pub fn insufficient_data_in_source_buffer() -> Self {
-        ErrorKind::InsufficientDataInSourceBuffer(
-            #[cfg(not(target_arch = "wasm32"))]
-            Backtrace::new_unresolved(),
-        )
-        .into()
+        ErrorKind::InsufficientDataInSourceBuffer(Backtrace::new_unresolved()).into()
     }
 
     #[cold]
@@ -147,7 +137,6 @@ impl Error {
         ErrorKind::LengthDeterminantExceedsLimit {
             length,
             limit,
-            #[cfg(not(target_arch = "wasm32"))]
             backtrace: Backtrace::new_unresolved(),
         }
         .into()
@@ -169,7 +158,6 @@ impl std::fmt::Display for ErrorKind {
                 )
             }
             Self::UnsupportedOperation(o) => write!(f, "The operation is not supported: {}", o),
-            #[cfg(not(target_arch = "wasm32"))]
             Self::InsufficientSpaceInDestinationBuffer(backtrace) => write!(
                 f,
                 "There is insufficient space in the destination buffer for this operation:\n{:?}",
@@ -179,12 +167,6 @@ impl std::fmt::Display for ErrorKind {
                     b
                 }
             ),
-            #[cfg(target_arch = "wasm32")]
-            Self::InsufficientSpaceInDestinationBuffer() => write!(
-                f,
-                "There is insufficient space in the destination buffer for this operation"
-            ),
-            #[cfg(not(target_arch = "wasm32"))]
             Self::InsufficientDataInSourceBuffer(backtrace) => write!(
                 f,
                 "There is insufficient data in the source buffer for this operation:\n{:?}",
@@ -194,12 +176,6 @@ impl std::fmt::Display for ErrorKind {
                     b
                 }
             ),
-            #[cfg(target_arch = "wasm32")]
-            Self::InsufficientDataInSourceBuffer() => write!(
-                f,
-                "There is insufficient data in the source buffer for this operation"
-            ),
-            #[cfg(not(target_arch = "wasm32"))]
             ErrorKind::LengthDeterminantExceedsLimit {
                 length,
                 limit,
@@ -214,14 +190,6 @@ impl std::fmt::Display for ErrorKind {
                         b.resolve();
                         b
                     }
-                )
-            }
-            #[cfg(target_arch = "wasm32")]
-            ErrorKind::LengthDeterminantExceedsLimit { length, limit } => {
-                write!(
-                    f,
-                    "The read length determinant exceeds the byte limit of {} with the value {}",
-                    limit, length,
                 )
             }
             Self::InvalidChoiceIndex(index, variant_count) => write!(
@@ -286,11 +254,11 @@ impl PartialEq for ErrorKind {
             Self::UnsupportedOperation(a) => {
                 matches!(other, Self::UnsupportedOperation(oa) if a == oa)
             }
-            Self::InsufficientSpaceInDestinationBuffer(..) => {
-                matches!(other, Self::InsufficientSpaceInDestinationBuffer(..))
+            Self::InsufficientSpaceInDestinationBuffer(_) => {
+                matches!(other, Self::InsufficientSpaceInDestinationBuffer(_))
             }
-            Self::InsufficientDataInSourceBuffer(..) => {
-                matches!(other, Self::InsufficientDataInSourceBuffer(..))
+            Self::InsufficientDataInSourceBuffer(_) => {
+                matches!(other, Self::InsufficientDataInSourceBuffer(_))
             }
             Self::LengthDeterminantExceedsLimit { length, limit, .. } => {
                 matches!(other, Self::LengthDeterminantExceedsLimit { length: other_length, limit: other_limit, .. } if length == other_length && limit == other_limit)
@@ -361,34 +329,12 @@ mod tests {
         let data_msg = data.kind().to_string();
         let limit_msg = limit.kind().to_string();
         assert!(space_msg.starts_with(
-            "There is insufficient space in the destination buffer for this operation"
+            "There is insufficient space in the destination buffer for this operation:\n"
         ));
         assert!(data_msg
-            .starts_with("There is insufficient data in the source buffer for this operation"));
+            .starts_with("There is insufficient data in the source buffer for this operation:\n"));
         assert!(limit_msg.starts_with(
-            "The read length determinant exceeds the byte limit of 4 with the value 10"
+            "The read length determinant exceeds the byte limit of 4 with the value 10:\n"
         ));
-
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            assert!(space_msg.contains(":\n"));
-            assert!(data_msg.contains(":\n"));
-            assert!(limit_msg.contains(":\n"));
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            assert_eq!(
-                space_msg,
-                "There is insufficient space in the destination buffer for this operation"
-            );
-            assert_eq!(
-                data_msg,
-                "There is insufficient data in the source buffer for this operation"
-            );
-            assert_eq!(
-                limit_msg,
-                "The read length determinant exceeds the byte limit of 4 with the value 10"
-            );
-        }
     }
 }

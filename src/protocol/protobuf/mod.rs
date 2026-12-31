@@ -1,6 +1,5 @@
+use crate::backtrace::Backtrace;
 use crate::descriptor::bitstring::BitVec;
-#[cfg(not(target_arch = "wasm32"))]
-use backtrace::Backtrace;
 use byteorder::LittleEndian as E;
 use byteorder::ReadBytesExt;
 use byteorder::WriteBytesExt;
@@ -14,68 +13,47 @@ pub use peq::ProtobufEq;
 
 #[derive(Debug)]
 pub enum Error {
-    Io(#[cfg(not(target_arch = "wasm32"))] Backtrace, IoError),
+    Io(Backtrace, IoError),
     #[allow(unused)]
     InvalidUtf8Received,
     #[allow(unused)]
     MissingRequiredField(&'static str),
-    InvalidTagReceived(#[cfg(not(target_arch = "wasm32"))] Backtrace, u32),
-    InvalidFormat(#[cfg(not(target_arch = "wasm32"))] Backtrace, u32),
-    InvalidVariant(#[cfg(not(target_arch = "wasm32"))] Backtrace, u64),
-    UnexpectedFormat(#[cfg(not(target_arch = "wasm32"))] Backtrace, Format),
-    UnexpectedTag(#[cfg(not(target_arch = "wasm32"))] Backtrace, (u32, Format)),
+    InvalidTagReceived(Backtrace, u32),
+    InvalidFormat(Backtrace, u32),
+    InvalidVariant(Backtrace, u64),
+    UnexpectedFormat(Backtrace, Format),
+    UnexpectedTag(Backtrace, (u32, Format)),
 }
 
 impl Error {
     #[allow(unused)]
     pub fn invalid_format(format: u32) -> Self {
-        Error::InvalidFormat(
-            #[cfg(not(target_arch = "wasm32"))]
-            Backtrace::new(),
-            format,
-        )
+        Error::InvalidFormat(Backtrace::new(), format)
     }
 
     #[allow(unused)]
     pub fn invalid_variant(variant: u64) -> Self {
-        Error::InvalidVariant(
-            #[cfg(not(target_arch = "wasm32"))]
-            Backtrace::new(),
-            variant,
-        )
+        Error::InvalidVariant(Backtrace::new(), variant)
     }
 
     #[allow(unused)]
     pub fn invalid_tag_received(tag: u32) -> Self {
-        Error::InvalidTagReceived(
-            #[cfg(not(target_arch = "wasm32"))]
-            Backtrace::new(),
-            tag,
-        )
+        Error::InvalidTagReceived(Backtrace::new(), tag)
     }
 
     #[allow(unused)]
     pub fn unexpected_format(format: Format) -> Self {
-        Error::UnexpectedFormat(
-            #[cfg(not(target_arch = "wasm32"))]
-            Backtrace::new(),
-            format,
-        )
+        Error::UnexpectedFormat(Backtrace::new(), format)
     }
 
     #[allow(unused)]
     pub fn unexpected_tag(tag: (u32, Format)) -> Self {
-        Error::UnexpectedTag(
-            #[cfg(not(target_arch = "wasm32"))]
-            Backtrace::new(),
-            tag,
-        )
+        Error::UnexpectedTag(Backtrace::new(), tag)
     }
 }
 
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        #[cfg(not(target_arch = "wasm32"))]
         match self {
             Error::Io(b, ioe) => write!(f, "Internal IO Error: {}\n{:?}", ioe, b),
             Error::InvalidUtf8Received => write!(f, "Received String is not valid UTF8"),
@@ -90,21 +68,6 @@ impl std::fmt::Display for Error {
             }
             Error::UnexpectedTag(b, (tag, format)) => {
                 write!(f, "Tag({}/{:?}) is unexpected\n{:?}", tag, format, b)
-            }
-        }
-        #[cfg(target_arch = "wasm32")]
-        match self {
-            Error::Io(ioe) => write!(f, "Internal IO Error: {}", ioe),
-            Error::InvalidUtf8Received => write!(f, "Received String is not valid UTF8"),
-            Error::MissingRequiredField(name) => {
-                write!(f, "The required field '{}' is missing", name)
-            }
-            Error::InvalidTagReceived(tag) => write!(f, "Tag({}) is unknown", tag),
-            Error::InvalidFormat(tag) => write!(f, "Format({}) is invalid", tag),
-            Error::InvalidVariant(var) => write!(f, "Variant({}) is invalid", var),
-            Error::UnexpectedFormat(format) => write!(f, "Format({:?}) is unexpected", format),
-            Error::UnexpectedTag((tag, format)) => {
-                write!(f, "Tag({}/{:?}) is unexpected", tag, format)
             }
         }
     }
@@ -140,11 +103,7 @@ impl Format {
 
 impl From<IoError> for Error {
     fn from(e: IoError) -> Self {
-        Error::Io(
-            #[cfg(not(target_arch = "wasm32"))]
-            Backtrace::new(),
-            e,
-        )
+        Error::Io(Backtrace::new(), e)
     }
 }
 

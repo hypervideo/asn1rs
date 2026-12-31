@@ -680,8 +680,8 @@ Without simd128, both read experiments showed the same speedups within five perc
 - `Bits::read_bits*` check the position against the underlying slice, not against the length set
   through `ScopedBitRead::set_len`.
 - `Error::insufficient_data_in_source_buffer` and `Error::insufficient_space_in_destination_buffer`
-  capture a backtrace, which makes decoders that probe for the end of the input slow on that
-  path.
+  capture a backtrace on all targets except wasm32, which makes decoders that probe for the end of
+  the input slow on that path.
 
 - At `opt-level = "z"`, writing 16000 bytes into a `BitBuffer` took about 4 µs on arm64 while
   reading them took 0.2 µs (measured after change 5).

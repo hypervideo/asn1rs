@@ -34,6 +34,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
  - Copying a bit range keeps the destination bits after the range. Before, copies of more than
    16 bits between different bit offsets within a byte cleared the rest of the last destination
    byte
+ - `asn1rs` and `asn1rs-model` no longer depend on `backtrace` on wasm32, where it cannot capture
+   anything. The errors of `asn1rs` hold an empty stand-in for `backtrace::Backtrace` there, and
+   their messages show it as `<unsupported>`
 ### Deprecated
 ### Removed
 ### Fixed

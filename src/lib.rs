@@ -11,6 +11,7 @@ pub mod macros {}
 #[macro_use]
 pub mod internal_macros;
 
+mod backtrace;
 pub mod descriptor;
 pub mod prelude;
 pub mod protocol;
