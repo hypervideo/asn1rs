@@ -40,6 +40,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
  - Reading a bit at the end of a `(&[u8], &mut usize)` returns `EndOfStream` instead of panicking
  - `write_2s_compliment_binary_integer` returns an error for bit lengths above 64 instead of
    underflowing
+ - The UPER reader decodes known extension additions of a `SEQUENCE` or `CHOICE` with 16 KiB or more
+   to their last fragment. Before, it could read the next field from the wrong position without an
+   error. At most `UperReader::MAX_NESTED_FRAGMENTED_OPEN_TYPES` of them can be nested within each
+   other
 ### Security
 
 [@jkalez]: https://github.com/jkalez
