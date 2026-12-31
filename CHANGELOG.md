@@ -26,6 +26,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
  - `asn1rs_model::asn::Type::OctetString` holds an `OctetString` with the size and the encoding
    instruction, and `RustType::VecU8` is now `RustType::OctetString`
+ - `UperWriter::write_extensible_bit_and_length_or_err` returns the length of the first fragment, like
+   `PackedWrite::write_length_determinant`, instead of whether the length is out of range
  - Implement UperReader for ScopedBitReader over Bits ([aa6b083], [gh-81], [@jkalez])
  - Faster UPER encoding and decoding, see [PERFORMANCE.md](PERFORMANCE.md): bit copies word
    at a time, vector kernels for unaligned bulk copies (SSE2, NEON, and `simd128` when compiling
@@ -53,6 +55,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
  - The UPER reader decodes an `OCTET STRING` of 16384 octets or more whose size varies within bounds,
    or is fixed at 65536 or more. Before, it looked for further fragments after it, which the UPER
    writer only writes for lengths without bounds
+ - UPER fragments a `SEQUENCE OF`, `SET OF`, `IA5String`, `NumericString`, `PrintableString` or
+   `VisibleString` without size bounds from 16384 items on. Before, longer ones were decoded to a
+   wrong value without an error. A multiple of 16384 up to 65536 was decoded correctly, but lacked the
+   empty last fragment, so earlier versions can't exchange those with this one
  - Reading a bit at the end of a `(&[u8], &mut usize)` returns `EndOfStream` instead of panicking
  - `write_2s_compliment_binary_integer` returns an error for bit lengths above 64 instead of
    underflowing

@@ -439,6 +439,10 @@ impl UperWriter {
         Ok(())
     }
 
+    /// Writes the length of a `SEQUENCE OF`, `SET OF` or character string.
+    ///
+    /// Returns the length of the first fragment if the length is fragmented, see
+    /// [`PackedWrite::write_length_determinant`].
     #[inline]
     pub fn write_extensible_bit_and_length_or_err(
         &mut self,
@@ -447,7 +451,7 @@ impl UperWriter {
         max: Option<u64>,
         upper_limit: u64,
         len: u64,
-    ) -> Result<bool, Error> {
+    ) -> Result<Option<u64>, Error> {
         let unwrapped_min = const_unwrap_or!(min, 0);
         let unwrapped_max = const_unwrap_or!(max, upper_limit);
         let out_of_range = len < unwrapped_min || len > unwrapped_max;
@@ -458,15 +462,52 @@ impl UperWriter {
 
         if out_of_range {
             if !extensible {
-                return Err(ErrorKind::SizeNotInRange(len, unwrapped_min, unwrapped_max).into());
+                Err(ErrorKind::SizeNotInRange(len, unwrapped_min, unwrapped_max).into())
             } else {
-                self.bits.write_length_determinant(None, None, len)?;
+                self.bits.write_length_determinant(None, None, len)
             }
         } else {
-            self.bits.write_length_determinant(min, max, len)?;
+            self.bits.write_length_determinant(min, max, len)
         }
+    }
 
-        Ok(out_of_range)
+    /// Writes the length and the items of a `SEQUENCE OF`, `SET OF` or character string.
+    ///
+    /// Without bounds, 16K or more items are fragmented. Every fragment starts with its own length,
+    /// and the last one has less than 16K items, possibly none.
+    ///
+    /// ITU-T X.691 | ISO/IEC 8825-2:2015, chapter 11.9.3.8
+    #[inline]
+    fn write_length_and_items<Item>(
+        &mut self,
+        extensible: bool,
+        min: Option<u64>,
+        max: Option<u64>,
+        upper_limit: u64,
+        mut items: &[Item],
+        write_item: impl Fn(&mut Self, &Item) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        let mut fragment = self.write_extensible_bit_and_length_or_err(
+            extensible,
+            min,
+            max,
+            upper_limit,
+            items.len() as u64,
+        )?;
+        while let Some(length) = fragment {
+            let (fragment_items, remaining) = items.split_at(length as usize);
+            for item in fragment_items {
+                write_item(self, item)?;
+            }
+            items = remaining;
+            fragment = self
+                .bits
+                .write_length_determinant(None, None, items.len() as u64)?;
+        }
+        for item in items {
+            write_item(self, item)?;
+        }
+        Ok(())
     }
 }
 
@@ -528,20 +569,14 @@ impl Writer for UperWriter {
     ) -> Result<(), Self::Error> {
         self.write_bit_field_entry(false, true)?;
         self.scope_stashed(|w| {
-            w.write_extensible_bit_and_length_or_err(
+            w.write_length_and_items(
                 C::EXTENSIBLE,
                 C::MIN,
                 C::MAX,
                 i64::MAX as u64,
-                slice.len() as u64,
-            )?;
-
-            w.scope_stashed(|w| {
-                for value in slice {
-                    T::write_value(w, value)?;
-                }
-                Ok(())
-            })
+                slice,
+                T::write_value,
+            )
         })
     }
 
@@ -698,19 +733,15 @@ impl Writer for UperWriter {
         self.with_buffer(|w| {
             Error::ensure_string_valid(Charset::Ia5, value)?;
 
-            w.write_extensible_bit_and_length_or_err(
+            // Every valid character is a single byte.
+            w.write_length_and_items(
                 C::EXTENSIBLE,
                 C::MIN,
                 C::MAX,
                 u64::MAX,
-                value.chars().count() as u64,
-            )?;
-
-            for char in value.chars().map(|c| c as u8) {
-                w.bits.write_bits_u64(u64::from(char), 7)?;
-            }
-
-            Ok(())
+                value.as_bytes(),
+                |w, char| w.bits.write_bits_u64(u64::from(*char), 7),
+            )
         })
     }
 
@@ -723,23 +754,21 @@ impl Writer for UperWriter {
         self.with_buffer(|w| {
             Error::ensure_string_valid(Charset::Numeric, value)?;
 
-            w.write_extensible_bit_and_length_or_err(
+            // Every valid character is a single byte.
+            w.write_length_and_items(
                 C::EXTENSIBLE,
                 C::MIN,
                 C::MAX,
                 u64::MAX,
-                value.chars().count() as u64,
-            )?;
-
-            for char in value.chars().map(|c| c as u8) {
-                let char = match char - 32 {
-                    0 => 0,
-                    c => c - 15,
-                };
-                w.bits.write_bits_u64(u64::from(char), 4)?;
-            }
-
-            Ok(())
+                value.as_bytes(),
+                |w, char| {
+                    let char = match char - 32 {
+                        0 => 0,
+                        c => c - 15,
+                    };
+                    w.bits.write_bits_u64(u64::from(char), 4)
+                },
+            )
         })
     }
 
@@ -752,19 +781,15 @@ impl Writer for UperWriter {
         self.with_buffer(|w| {
             Error::ensure_string_valid(Charset::Printable, value)?;
 
-            w.write_extensible_bit_and_length_or_err(
+            // Every valid character is a single byte.
+            w.write_length_and_items(
                 C::EXTENSIBLE,
                 C::MIN,
                 C::MAX,
                 u64::MAX,
-                value.chars().count() as u64,
-            )?;
-
-            for char in value.chars() {
-                w.bits.write_bits_u64(u64::from(char as u8), 7)?;
-            }
-
-            Ok(())
+                value.as_bytes(),
+                |w, char| w.bits.write_bits_u64(u64::from(*char), 7),
+            )
         })
     }
 
@@ -777,19 +802,15 @@ impl Writer for UperWriter {
         self.with_buffer(|w| {
             Error::ensure_string_valid(Charset::Visible, value)?;
 
-            w.write_extensible_bit_and_length_or_err(
+            // Every valid character is a single byte.
+            w.write_length_and_items(
                 C::EXTENSIBLE,
                 C::MIN,
                 C::MAX,
                 u64::MAX,
-                value.chars().count() as u64,
-            )?;
-
-            for char in value.chars() {
-                w.bits.write_bits_u64(u64::from(char as u8), 7)?;
-            }
-
-            Ok(())
+                value.as_bytes(),
+                |w, char| w.bits.write_bits_u64(u64::from(*char), 7),
+            )
         })
     }
 
@@ -956,6 +977,53 @@ impl<B: ScopedBitRead> UperReader<B> {
                 result.clone(),
             ));
         result
+    }
+
+    /// Reads the length of a `SEQUENCE OF`, `SET OF` or character string.
+    ///
+    /// Calls `read_items` with the number of items in every fragment, see
+    /// [`UperWriter::write_length_and_items`].
+    #[inline]
+    fn read_length_and_items(
+        &mut self,
+        extensible: bool,
+        min: Option<u64>,
+        max: Option<u64>,
+        mut read_items: impl FnMut(&mut Self, usize) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        let (min, max) = if extensible && self.bits.read_bit()? {
+            (None, None)
+        } else {
+            (min, max)
+        };
+        loop {
+            let length = self.read_length_determinant(min, max)?;
+            read_items(self, length as usize)?;
+            if min.is_some() || max.is_some() || length < FRAGMENT_SIZE {
+                return Ok(());
+            }
+        }
+    }
+
+    /// Reads a character string whose characters are read by `read_character`.
+    #[inline]
+    fn read_characters(
+        &mut self,
+        extensible: bool,
+        min: Option<u64>,
+        max: Option<u64>,
+        read_character: impl Fn(&mut B) -> Result<u8, Error>,
+    ) -> Result<String, Error> {
+        let mut buffer = Vec::new();
+        self.read_length_and_items(extensible, min, max, |r, length| {
+            let start = buffer.len();
+            buffer.resize(start + length, 0u8);
+            for byte in &mut buffer[start..] {
+                *byte = read_character(&mut r.bits)?;
+            }
+            Ok(())
+        })?;
+        String::from_utf8(buffer).map_err(|e| ErrorKind::FromUtf8Error(e).into())
     }
 
     #[inline]
@@ -1296,28 +1364,17 @@ impl<B: ScopedBitRead> Reader for UperReader<B> {
         let _ = self.read_bit_field_entry(false)?;
         #[allow(clippy::let_and_return)]
         self.with_buffer(|r| {
-            let len = if C::EXTENSIBLE {
-                let extensible = r.bits.read_bit()?;
-                if extensible {
-                    r.read_length_determinant(None, None)?
-                } else {
-                    r.read_length_determinant(C::MIN, C::MAX)?
-                }
-            } else {
-                r.read_length_determinant(C::MIN, C::MAX)?
-            };
-
-            if len > 0 {
-                r.scope_stashed(|r| {
-                    let mut vec = Vec::with_capacity(len as usize);
-                    for _ in 0..len {
-                        vec.push(T::read_value(r)?);
+            r.scope_stashed(|r| {
+                let mut items = Vec::new();
+                r.read_length_and_items(C::EXTENSIBLE, C::MIN, C::MAX, |r, length| {
+                    items.reserve(length);
+                    for _ in 0..length {
+                        items.push(T::read_value(r)?);
                     }
-                    Ok(vec)
-                })
-            } else {
-                Ok(Vec::new())
-            }
+                    Ok(())
+                })?;
+                Ok(items)
+            })
         })
     }
 
@@ -1504,18 +1561,9 @@ impl<B: ScopedBitRead> Reader for UperReader<B> {
         let _ = self.read_bit_field_entry(false)?;
         #[allow(clippy::let_and_return)]
         let result = self.with_buffer(|r| {
-            let len = if C::EXTENSIBLE && r.bits.read_bit()? {
-                r.read_length_determinant(None, None)?
-            } else {
-                r.read_length_determinant(C::MIN, C::MAX)?
-            };
-
-            let mut buffer = vec![0u8; len as usize];
-            for byte in &mut buffer {
-                *byte = r.bits.read_bits_u64(7)? as u8;
-            }
-
-            String::from_utf8(buffer).map_err(|e| ErrorKind::FromUtf8Error(e).into())
+            r.read_characters(C::EXTENSIBLE, C::MIN, C::MAX, |bits| {
+                Ok(bits.read_bits_u64(7)? as u8)
+            })
         });
 
         #[cfg(feature = "descriptive-deserialize-errors")]
@@ -1534,21 +1582,12 @@ impl<B: ScopedBitRead> Reader for UperReader<B> {
         let _ = self.read_bit_field_entry(false)?;
         #[allow(clippy::let_and_return)]
         let result = self.with_buffer(|r| {
-            let len = if C::EXTENSIBLE && r.bits.read_bit()? {
-                r.read_length_determinant(None, None)?
-            } else {
-                r.read_length_determinant(C::MIN, C::MAX)?
-            };
-
-            let mut buffer = vec![0u8; len as usize];
-            for byte in &mut buffer {
-                *byte = match r.bits.read_bits_u64(4)? as u8 {
+            r.read_characters(C::EXTENSIBLE, C::MIN, C::MAX, |bits| {
+                Ok(match bits.read_bits_u64(4)? as u8 {
                     0_u8 => 32_u8,
                     c => 32_u8 + 15 + c,
-                };
-            }
-
-            String::from_utf8(buffer).map_err(|e| ErrorKind::FromUtf8Error(e).into())
+                })
+            })
         });
 
         #[cfg(feature = "descriptive-deserialize-errors")]
@@ -1569,18 +1608,9 @@ impl<B: ScopedBitRead> Reader for UperReader<B> {
         let _ = self.read_bit_field_entry(false)?;
         #[allow(clippy::let_and_return)]
         let result = self.with_buffer(|r| {
-            let len = if C::EXTENSIBLE && r.bits.read_bit()? {
-                r.read_length_determinant(None, None)?
-            } else {
-                r.read_length_determinant(C::MIN, C::MAX)?
-            };
-
-            let mut buffer = vec![0u8; len as usize];
-            for byte in &mut buffer {
-                *byte = r.bits.read_bits_u64(7)? as u8;
-            }
-
-            String::from_utf8(buffer).map_err(|e| ErrorKind::FromUtf8Error(e).into())
+            r.read_characters(C::EXTENSIBLE, C::MIN, C::MAX, |bits| {
+                Ok(bits.read_bits_u64(7)? as u8)
+            })
         });
 
         #[cfg(feature = "descriptive-deserialize-errors")]
@@ -1599,18 +1629,9 @@ impl<B: ScopedBitRead> Reader for UperReader<B> {
         let _ = self.read_bit_field_entry(false)?;
         #[allow(clippy::let_and_return)]
         let result = self.with_buffer(|r| {
-            let len = if C::EXTENSIBLE && r.bits.read_bit()? {
-                r.read_length_determinant(None, None)?
-            } else {
-                r.read_length_determinant(C::MIN, C::MAX)?
-            };
-
-            let mut buffer = vec![0u8; len as usize];
-            for byte in &mut buffer {
-                *byte = r.bits.read_bits_u64(7)? as u8;
-            }
-
-            String::from_utf8(buffer).map_err(|e| ErrorKind::FromUtf8Error(e).into())
+            r.read_characters(C::EXTENSIBLE, C::MIN, C::MAX, |bits| {
+                Ok(bits.read_bits_u64(7)? as u8)
+            })
         });
 
         #[cfg(feature = "descriptive-deserialize-errors")]
