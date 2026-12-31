@@ -357,9 +357,9 @@ mod tests {
             }
         ));
 
-        let space_msg = space.to_string();
-        let data_msg = data.to_string();
-        let limit_msg = limit.to_string();
+        let space_msg = space.kind().to_string();
+        let data_msg = data.kind().to_string();
+        let limit_msg = limit.kind().to_string();
         assert!(space_msg.starts_with(
             "There is insufficient space in the destination buffer for this operation"
         ));
