@@ -24,6 +24,26 @@ jobs:
           command: check
           args: --all-features
 
+  check-wasm32:
+    name: Check (wasm32)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6.0.2
+      - uses: actions-rs/toolchain@v1.0.7
+        with:
+          profile: minimal
+          toolchain: stable
+          target: wasm32-unknown-unknown
+          override: true
+      - uses: actions-rs/cargo@v1.0.3
+        with:
+          command: check
+          args: --target wasm32-unknown-unknown
+      - uses: actions-rs/cargo@v1.0.3
+        with:
+          command: check
+          args: --all-features --target wasm32-unknown-unknown
+
   test-default:
     name: Test Suite (default)
     runs-on: ubuntu-latest
