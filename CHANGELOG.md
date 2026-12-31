@@ -37,12 +37,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
  - `asn1rs` and `asn1rs-model` no longer depend on `backtrace` on wasm32, where it cannot capture
    anything. The errors of `asn1rs` hold an empty stand-in for `backtrace::Backtrace` there, and
    their messages show it as `<unsupported>`
+ - UPER encodes `DEFAULT` extension additions as open types. Before, they were written and read
+   inline, so earlier versions can't read a `DEFAULT` addition from this one, or the other way round
+ - UPER counts a `NULL` before the extension marker as a root field. Before, a sequence with such a
+   field and additions was encoded with a misplaced extension header, which earlier versions expect
+ - A UPER length determinant with a fragment count outside 1 to 4 is an error. Before, the count was
+   clamped
+ - `Bits` and `SharedBits` clamp a length beyond the end of their content. Before, they only checked
+   it with debug assertions
 ### Deprecated
 ### Removed
 ### Fixed
  - Reading a bit at the end of a `(&[u8], &mut usize)` returns `EndOfStream` instead of panicking
  - `write_2s_compliment_binary_integer` returns an error for bit lengths above 64 instead of
    underflowing
+ - The UPER reader skips extension additions that its schema does not know, so the value that
+   encloses the sequence is read from the right position
+ - The UPER reader reads extension bitmaps of 65 to 16383 additions with the length encoding of ITU-T
+   X.691. The encoding that this crate writes for them is still read, too
+ - UPER open types can't be read beyond their declared length, and `Bits` and `SharedBits` don't read
+   beyond the length set through `ScopedBitRead::set_len`
+ - Fields with `#[asn(skip(..))]` before the extension marker don't shift the extension additions of
+   a sequence
 ### Security
 
 [@jkalez]: https://github.com/jkalez
