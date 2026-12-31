@@ -674,11 +674,6 @@ Without simd128, both read experiments showed the same speedups within five perc
 
 ## Findings not addressed
 
-- `UperReader::read_whole_sub_slice` limits the readable length through
-  `core::mem::replace(&mut self.bits.len(), write_position)`, which replaces a temporary. The
-  length is never limited.
-- `Bits::read_bits*` check the position against the underlying slice, not against the length set
-  through `ScopedBitRead::set_len`.
 - `Error::insufficient_data_in_source_buffer` and `Error::insufficient_space_in_destination_buffer`
   capture a backtrace, which makes decoders that probe for the end of the input slow on that
   path.
