@@ -322,8 +322,6 @@ impl<T: BitRead> PackedRead for T {
             )
         };
 
-        // A bounded length can be far beyond the end of the input. `vec!` gets zeroed memory from the
-        // allocator, so unlike with `resize`, that memory isn't touched before the read fails.
         let mut buffer = vec![0u8; fragment_len.div_ceil(BYTE_LEN as u64) as usize];
         self.read_bits_with_len(&mut buffer, fragment_len as usize)?;
         let mut bit_len = fragment_len;
