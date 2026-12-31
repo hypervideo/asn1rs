@@ -54,6 +54,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
    or is fixed at 65536 or more. Before, it looked for further fragments after it, which the UPER
    writer only writes for lengths without bounds
  - Reading a bit at the end of a `(&[u8], &mut usize)` returns `EndOfStream` instead of panicking
+ - The UPER writer encodes extension additions that follow an absent one. Before, it failed with
+   `ErrorKind::ExtensionFieldsInconsistent` when the first addition was absent
  - `write_2s_compliment_binary_integer` returns an error for bit lengths above 64 instead of
    underflowing
  - The UPER reader skips extension additions that its schema does not know, so the value that

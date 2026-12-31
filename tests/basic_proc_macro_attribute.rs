@@ -676,36 +676,43 @@ fn test_nested_extensible_struct() {
 }
 
 #[test]
-fn test_extensible_struct_fail_inconsistent() {
-    let mut uper = UperWriter::default();
-    let v = ExtensibleStruct {
+fn test_extensible_struct_first_value_absent() {
+    let absent = ExtensibleStruct {
         range: 145,
-        value1: None,
-        value2: Some(146),
-        value3: Some(146),
-        value4: Some(146),
-        value5: Some(146),
-        value6: Some(146),
-        value7: Some(146),
-        value8: Some(146),
-        value9: Some(146),
-        value10: Some(146),
-        value11: Some(146),
-        value12: Some(146),
-        value13: Some(146),
-        value14: Some(146),
-        value15: Some(146),
-        value16: Some(146),
+        ..ExtensibleStruct::default()
     };
-    assert_eq!(
-        Err(
-            asn1rs::protocol::per::ErrorKind::ExtensionFieldsInconsistent(
-                "ExtensibleStruct".to_string()
-            )
-            .into()
+    // The extension bit and the range take 9 bits. The number of values takes 7 bits, and is
+    // followed by a presence bit for each of them.
+    let cases: [(ExtensibleStruct, usize, &[u8]); 3] = [
+        (
+            ExtensibleStruct {
+                value2: Some(146),
+                value16: Some(147),
+                ..absent
+            },
+            8 * 8,
+            &[0xC8, 0x8F, 0x40, 0x01, 0x01, 0x92, 0x01, 0x93],
         ),
-        uper.write(&v)
-    );
+        (
+            ExtensibleStruct {
+                value16: Some(146),
+                ..absent
+            },
+            6 * 8,
+            &[0xC8, 0x8F, 0x00, 0x01, 0x01, 0x92],
+        ),
+        (absent, 9, &[0x48, 0x80]),
+    ];
+    for (value, bit_len, bytes) in cases {
+        let mut uper = UperWriter::default();
+        uper.write(&value).unwrap();
+        assert_eq!(bytes, uper.byte_content());
+        assert_eq!(bit_len, uper.bit_len());
+
+        let mut uper = uper.as_reader();
+        assert_eq!(value, uper.read::<ExtensibleStruct>().unwrap());
+        assert_eq!(0, uper.bits_remaining());
+    }
 }
 
 /// ```asn

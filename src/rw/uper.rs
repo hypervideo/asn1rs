@@ -46,6 +46,15 @@ pub enum Scope {
     },
     /// Indicates that the extensible sequence has no extension body
     ExtensibleSequenceEmpty(&'static str),
+    /// Indicates that no extension field written so far is present
+    ///
+    /// The extension body starts at the first field that is present, so it is not known yet whether
+    /// there is one.
+    ExtensibleSequenceAbsent {
+        bit_pos: usize,
+        number_of_ext_fields: usize,
+        absent_ext_fields: usize,
+    },
 }
 
 impl Scope {
@@ -65,6 +74,11 @@ impl Scope {
                 None => true,
             },
             Scope::ExtensibleSequenceEmpty(_) => true,
+            Scope::ExtensibleSequenceAbsent {
+                bit_pos: _,
+                number_of_ext_fields: _,
+                absent_ext_fields: _,
+            } => true,
         }
     }
 
@@ -101,25 +115,21 @@ impl Scope {
                 result
             }
             Scope::ExtensibleSequence {
-                name,
+                name: _,
                 bit_pos: ext_bit_pos,
                 opt_bit_field,
                 calls_until_ext_bitfield,
                 number_of_ext_fields,
             } => {
                 if *calls_until_ext_bitfield == 0 {
-                    *self = Self::write_extension_header(
+                    let (bit_pos, number_of_ext_fields) = (*ext_bit_pos, *number_of_ext_fields);
+                    self.write_first_ext_fields(
                         buffer,
-                        name,
-                        *ext_bit_pos,
-                        *number_of_ext_fields,
+                        bit_pos,
+                        number_of_ext_fields,
+                        0,
                         is_present,
-                    )?;
-                    // no need for this
-                    // if is_present is true, the bit is already set (initialize loop above)
-                    // if is_present is false, no bit will be written (empty)
-                    // self.write_into_field(buffer, is_opt, is_present)
-                    Ok(())
+                    )
                 } else {
                     *calls_until_ext_bitfield = calls_until_ext_bitfield.saturating_sub(1);
                     if let Some(range) = opt_bit_field {
@@ -143,6 +153,17 @@ impl Scope {
                     Ok(())
                 }
             }
+            &mut Scope::ExtensibleSequenceAbsent {
+                bit_pos,
+                number_of_ext_fields,
+                absent_ext_fields,
+            } => self.write_first_ext_fields(
+                buffer,
+                bit_pos,
+                number_of_ext_fields,
+                absent_ext_fields,
+                is_present,
+            ),
         }
     }
 
@@ -213,40 +234,52 @@ impl Scope {
                         .transpose()
                 }
             }
-            Scope::ExtensibleSequenceEmpty(_) => Ok(Some(false)),
+            Scope::ExtensibleSequenceEmpty(_)
+            | Scope::ExtensibleSequenceAbsent {
+                bit_pos: _,
+                number_of_ext_fields: _,
+                absent_ext_fields: _,
+            } => Ok(Some(false)),
         }
     }
 
     /// Writes the presence flag and the bit-field of the extension fields, once the first of them
-    /// is reached. This happens at most once per sequence, so it is kept out of the code that is
+    /// that is present is reached, after `absent_ext_fields` others.
+    ///
+    /// Only the extension fields up to that one get here, so this is kept out of the code that is
     /// inlined for every field.
     #[inline(never)]
-    fn write_extension_header(
+    fn write_first_ext_fields(
+        &mut self,
         buffer: &mut BitBuffer,
-        name: &'static str,
         ext_bit_pos: usize,
         number_of_ext_fields: usize,
+        absent_ext_fields: usize,
         is_present: bool,
-    ) -> Result<Scope, Error> {
-        buffer.with_write_position_at(ext_bit_pos, |b| b.write_bit(is_present))?;
-        if is_present {
-            // when we reach this point, there is never zero numbers of ext-fields
-            buffer
-                .write_normally_small_non_negative_whole_number(number_of_ext_fields as u64 - 1)?;
-            let pos = buffer.write_position;
-            for _ in 0..number_of_ext_fields {
-                if let Err(e) = buffer.write_bit(true) {
-                    buffer.write_position = pos;
-                    return Err(e);
-                }
-            }
-
-            // pos + 1 because the bit for the current call is already set
-            // by the initializer loop above
-            Ok(Scope::AllBitField(pos + 1..buffer.write_position))
-        } else {
-            Ok(Scope::ExtensibleSequenceEmpty(name))
+    ) -> Result<(), Error> {
+        if !is_present {
+            // The presence flag is already false.
+            *self = Scope::ExtensibleSequenceAbsent {
+                bit_pos: ext_bit_pos,
+                number_of_ext_fields,
+                absent_ext_fields: absent_ext_fields + 1,
+            };
+            return Ok(());
         }
+        buffer.with_write_position_at(ext_bit_pos, |b| b.write_bit(true))?;
+        // when we reach this point, there is never zero numbers of ext-fields
+        buffer.write_normally_small_non_negative_whole_number(number_of_ext_fields as u64 - 1)?;
+        let pos = buffer.write_position;
+        for ext_field in 0..number_of_ext_fields {
+            if let Err(e) = buffer.write_bit(ext_field >= absent_ext_fields) {
+                buffer.write_position = pos;
+                return Err(e);
+            }
+        }
+
+        // The loop above has set the bits up to and including the one of the current field.
+        *self = Scope::AllBitField(pos + absent_ext_fields + 1..buffer.write_position);
+        Ok(())
     }
 
     // X.691 11.9.3.4: only the short form encodes length minus one.
