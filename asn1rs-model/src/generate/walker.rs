@@ -835,13 +835,26 @@ impl AsnDefWriter {
         extension_after_field: Option<usize>,
         imp: Impl,
     ) {
+        // Readers and writers count the fields that they encode, which leaves out skipped ones.
+        let encoded_extension_after_field = extension_after_field.map(|extension_after| {
+            fields[..=extension_after]
+                .iter()
+                .filter(|f| !matches!(f.r#type(), RustType::Skip(_)))
+                .count()
+                .checked_sub(1)
+                .unwrap_or_else(|| {
+                    panic!(
+                        "{name} requires a field that is not skipped before its extension marker"
+                    )
+                })
+        });
         Self::insert_consts(
             scope,
             imp,
             &[
                 format!(
                     "const EXTENDED_AFTER_FIELD: Option<u64> = {:?};",
-                    extension_after_field
+                    encoded_extension_after_field
                 ),
                 format!(
                     "const FIELD_COUNT: u64 = {};",
