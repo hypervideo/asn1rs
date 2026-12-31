@@ -1,5 +1,5 @@
+use crate::backtrace::Backtrace;
 use crate::descriptor::bitstring::BitVec;
-use backtrace::Backtrace;
 use byteorder::LittleEndian as E;
 use byteorder::ReadBytesExt;
 use byteorder::WriteBytesExt;
@@ -96,7 +96,7 @@ impl Format {
             1 => Ok(Format::Fixed64),
             2 => Ok(Format::LengthDelimited),
             5 => Ok(Format::Fixed32),
-            f => Err(Error::InvalidFormat(Backtrace::new(), f)),
+            f => Err(Error::invalid_format(f)),
         }
     }
 }

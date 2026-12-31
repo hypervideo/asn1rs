@@ -27,8 +27,6 @@ required-features = ["model", "clap"]
 
 
 [dependencies]
-backtrace = "0.3.69"
-
 # feature asn1rs-*
 asn1rs-model =  { version = "0.4.0", path = "asn1rs-model", optional = true }
 asn1rs-macros = { version = "0.4.0", path = "asn1rs-macros", optional = true }
@@ -41,6 +39,9 @@ bytes = { version = "1.0", optional = true, default-features = false }
 
 # for binary only
 clap = { version = "4.4.18", features = ["derive", "env"], optional = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+backtrace = "0.3.69"
 
 [dev-dependencies]
 syn = { version = "2.0.48", features = ["visit"] }

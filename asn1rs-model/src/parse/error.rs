@@ -1,4 +1,5 @@
 use crate::parse::Token;
+#[cfg(not(target_arch = "wasm32"))]
 use backtrace::Backtrace;
 use std::error;
 use std::fmt::{Debug, Display, Formatter};
@@ -28,6 +29,7 @@ pub enum ErrorKind {
 
 pub struct Error {
     kind: ErrorKind,
+    #[cfg(not(target_arch = "wasm32"))]
     backtrace: Backtrace,
 }
 
@@ -35,6 +37,7 @@ impl From<ErrorKind> for Error {
     fn from(kind: ErrorKind) -> Self {
         Error {
             kind,
+            #[cfg(not(target_arch = "wasm32"))]
             backtrace: Backtrace::new(),
         }
     }
@@ -118,6 +121,7 @@ impl Error {
         ErrorKind::InapplicableEncodingInstruction(token).into()
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn backtrace(&self) -> &Backtrace {
         &self.backtrace
     }
@@ -150,6 +154,7 @@ impl error::Error for Error {}
 impl Debug for Error {
     fn fmt(&self, f: &mut Formatter) -> std::fmt::Result {
         writeln!(f, "{}", self)?;
+        #[cfg(not(target_arch = "wasm32"))]
         writeln!(f, "{:?}", self.backtrace())?;
         Ok(())
     }

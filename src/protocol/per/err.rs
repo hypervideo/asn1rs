@@ -1,5 +1,5 @@
+use crate::backtrace::Backtrace;
 use asn1rs_model::asn::Charset;
-use backtrace::Backtrace;
 use std::string::FromUtf8Error;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -289,5 +289,52 @@ impl PartialEq for ErrorKind {
                 matches!(other, Self::TrailingOctetStringInOpenType)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Error, ErrorKind};
+
+    #[test]
+    fn buffer_and_length_errors_display_and_compare() {
+        let space = Error::insufficient_space_in_destination_buffer();
+        let data = Error::insufficient_data_in_source_buffer();
+        let limit = Error::length_determinant_exceeds_limit(10, 4);
+
+        assert_eq!(space, Error::insufficient_space_in_destination_buffer());
+        assert_eq!(data, Error::insufficient_data_in_source_buffer());
+        assert_eq!(limit, Error::length_determinant_exceeds_limit(10, 4));
+        assert_ne!(limit, Error::length_determinant_exceeds_limit(11, 4));
+        assert_ne!(space, data);
+
+        assert!(matches!(
+            space.kind(),
+            ErrorKind::InsufficientSpaceInDestinationBuffer(..)
+        ));
+        assert!(matches!(
+            data.kind(),
+            ErrorKind::InsufficientDataInSourceBuffer(..)
+        ));
+        assert!(matches!(
+            limit.kind(),
+            ErrorKind::LengthDeterminantExceedsLimit {
+                length: 10,
+                limit: 4,
+                ..
+            }
+        ));
+
+        let space_msg = space.kind().to_string();
+        let data_msg = data.kind().to_string();
+        let limit_msg = limit.kind().to_string();
+        assert!(space_msg.starts_with(
+            "There is insufficient space in the destination buffer for this operation:\n"
+        ));
+        assert!(data_msg
+            .starts_with("There is insufficient data in the source buffer for this operation:\n"));
+        assert!(limit_msg.starts_with(
+            "The read length determinant exceeds the byte limit of 4 with the value 10:\n"
+        ));
     }
 }
