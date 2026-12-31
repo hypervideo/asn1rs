@@ -17,7 +17,7 @@ const MIN_FRAGMENT_SIZE: u64 = FRAGMENT_SIZE;
 
 const LENGTH_127: u64 = 127;
 const LENGTH_16K: u64 = FRAGMENT_SIZE;
-const LENGTH_64K: u64 = 64 * 1024;
+pub(crate) const LENGTH_64K: u64 = 64 * 1024;
 
 const SMALL_NON_NEGATIVE_NUMBER: u64 = 64;
 
@@ -257,24 +257,11 @@ impl<T: BitRead> PackedRead for T {
         lower_bound: Option<u64>,
         upper_bound: Option<u64>,
     ) -> Result<u64, Error> {
-        let lower_bound_unwrapped = const_unwrap_or!(lower_bound, 0);
-        let upper_bound_unwrapped = const_unwrap_or!(upper_bound, i64::MAX as u64);
-
-        if (const_is_some!(lower_bound) || const_is_some!(upper_bound))
-            && upper_bound_unwrapped >= LENGTH_64K
-        {
-            // 11.9.4.2
-            if lower_bound == upper_bound {
-                Ok(lower_bound_unwrapped)
-            } else {
-                Ok(lower_bound_unwrapped
-                    + self.read_non_negative_binary_integer(lower_bound, upper_bound)?)
-            }
-        } else if const_is_some!(upper_bound) && upper_bound_unwrapped <= LENGTH_64K {
-            // 11.9.4.1 -> 11.9.3.4 -> 11.6.1
+        if const_unwrap_or!(upper_bound, i64::MAX as u64) < LENGTH_64K {
+            // 11.9.4.1
             self.read_non_negative_binary_integer(lower_bound, upper_bound)
         } else {
-            // 11.9.4.1 -> 11.9.3.5
+            // 11.9.4.2 -> 11.9.3.5, where the bounds have no effect
             if !self.read_bit()? {
                 // 11.9.3.6: less than or equal to 127
                 self.read_non_negative_binary_integer(None, Some(LENGTH_127))
@@ -328,15 +315,13 @@ impl<T: BitRead> PackedRead for T {
             (upper_bound, false)
         } else {
             // 16.11
-            // The writer only fragments lengths without bounds.
+            // Lengths with an upper bound below 64K are never fragmented.
             (
                 self.read_length_determinant(lower_bound_size, upper_bound_size)?,
-                const_is_none!(lower_bound_size) && const_is_none!(upper_bound_size),
+                upper_bound >= LENGTH_64K,
             )
         };
 
-        // A bounded length can be far beyond the end of the input. `vec!` gets zeroed memory from the
-        // allocator, so unlike with `resize`, that memory isn't touched before the read fails.
         let mut buffer = vec![0u8; fragment_len.div_ceil(BYTE_LEN as u64) as usize];
         self.read_bits_with_len(&mut buffer, fragment_len as usize)?;
         let mut bit_len = fragment_len;
@@ -404,10 +389,10 @@ impl<T: BitRead> PackedRead for T {
             (upper_bound, false)
         } else {
             // 17.8
-            // The writer only fragments lengths without bounds.
+            // Lengths with an upper bound below 64K are never fragmented.
             (
                 self.read_length_determinant(lower_bound_size, upper_bound_size)?,
-                const_is_none!(lower_bound_size) && const_is_none!(upper_bound_size),
+                upper_bound >= LENGTH_64K,
             )
         };
 
@@ -602,36 +587,12 @@ impl<T: BitWrite> PackedWrite for T {
         upper_bound: Option<u64>,
         value: u64,
     ) -> Result<Option<u64>, Error> {
-        let lower_bound_unwrapped = const_unwrap_or!(lower_bound, 0);
-        let upper_bound_unwrapped = const_unwrap_or!(upper_bound, i64::MAX as u64);
-
-        if (const_is_some!(lower_bound) || const_is_some!(upper_bound))
-            && upper_bound_unwrapped >= LENGTH_64K
-        {
-            // 11.9.4.2
-            if lower_bound == upper_bound {
-                Ok(None)
-            } else if value < lower_bound_unwrapped {
-                Err(ErrorKind::ValueNotInRange(
-                    value as i64,
-                    lower_bound_unwrapped as i64,
-                    upper_bound_unwrapped as i64,
-                )
-                .into())
-            } else {
-                self.write_non_negative_binary_integer(
-                    lower_bound,
-                    upper_bound,
-                    value - lower_bound_unwrapped,
-                )?;
-                Ok(None)
-            }
-        } else if const_is_some!(upper_bound) && upper_bound_unwrapped <= LENGTH_64K {
-            // 11.9.4.1 -> 11.9.3.4 -> 11.6.1
+        if const_unwrap_or!(upper_bound, i64::MAX as u64) < LENGTH_64K {
+            // 11.9.4.1
             self.write_non_negative_binary_integer(lower_bound, upper_bound, value)?;
             Ok(None)
         } else {
-            // 11.9.4.1 -> 11.9.3.5
+            // 11.9.4.2 -> 11.9.3.5, where the bounds have no effect
             if value <= LENGTH_127 {
                 // 11.9.3.6: less than or equal to 127
                 self.write_bit(false)?;

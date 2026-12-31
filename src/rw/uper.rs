@@ -3,7 +3,7 @@ use crate::protocol::per::err::Error;
 use crate::protocol::per::err::ErrorKind;
 use crate::protocol::per::unaligned::buffer::BitBuffer;
 use crate::protocol::per::unaligned::BitWrite;
-use crate::protocol::per::unaligned::{BYTE_LEN, FRAGMENT_SIZE};
+use crate::protocol::per::unaligned::{BYTE_LEN, FRAGMENT_SIZE, LENGTH_64K};
 use crate::protocol::per::PackedRead;
 use crate::protocol::per::PackedWrite;
 use asn1rs_model::asn::Charset;
@@ -514,8 +514,8 @@ impl UperWriter {
 
     /// Writes the length and the items of a `SEQUENCE OF`, `SET OF` or character string.
     ///
-    /// Without bounds, 16K or more items are fragmented. Every fragment starts with its own length,
-    /// and the last one has less than 16K items, possibly none.
+    /// Without an upper bound below 64K, 16K or more items are fragmented. Every fragment starts
+    /// with its own length, and the last one has less than 16K items, possibly none.
     ///
     /// ITU-T X.691 | ISO/IEC 8825-2:2015, chapter 11.9.3.8
     #[inline]
@@ -1043,7 +1043,7 @@ impl<B: ScopedBitRead> UperReader<B> {
         loop {
             let length = self.read_length_determinant(min, max)?;
             read_items(self, length as usize)?;
-            if min.is_some() || max.is_some() || length < FRAGMENT_SIZE {
+            if length < FRAGMENT_SIZE || max.is_some_and(|max| max < LENGTH_64K) {
                 return Ok(());
             }
         }
