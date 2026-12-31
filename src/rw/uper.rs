@@ -3,7 +3,7 @@ use crate::protocol::per::err::Error;
 use crate::protocol::per::err::ErrorKind;
 use crate::protocol::per::unaligned::buffer::BitBuffer;
 use crate::protocol::per::unaligned::BitWrite;
-use crate::protocol::per::unaligned::BYTE_LEN;
+use crate::protocol::per::unaligned::{BYTE_LEN, FRAGMENT_SIZE};
 use crate::protocol::per::PackedRead;
 use crate::protocol::per::PackedWrite;
 use asn1rs_model::asn::Charset;
@@ -249,6 +249,33 @@ impl Scope {
         }
     }
 
+    // X.691 11.9.3.4: only the short form encodes length minus one.
+    // Keep this separate from the normally small integer used for CHOICE.
+    fn read_bitmap_length(bits: &mut impl ScopedBitRead) -> Result<usize, Error> {
+        if !bits.read_bit()? {
+            return Ok(bits.read_bits_u64(6)? as usize + 1);
+        }
+        let n = bits.read_length_determinant(None, None)?;
+        // Older asn1rs writers send a byte count followed by the unsigned
+        // integer n-1. A standard long length is always at least 65.
+        if (1..=8).contains(&n) {
+            let last = bits.read_bits_u64(n as usize * BYTE_LEN)?;
+            if last < 64 {
+                return Err(ErrorKind::SizeNotInRange(last, 64, u64::MAX).into());
+            }
+            return usize::try_from(last)
+                .ok()
+                .and_then(|i| i.checked_add(1))
+                .ok_or_else(|| ErrorKind::ValueExceedsMaxInt.into());
+        }
+        // The scope stores a contiguous bitmap. Never interpret a fragment's
+        // continuation length as the first open type.
+        if !(65..FRAGMENT_SIZE).contains(&n) {
+            return Err(ErrorKind::SizeNotInRange(n, 65, FRAGMENT_SIZE - 1).into());
+        }
+        Ok(n as usize)
+    }
+
     /// Reads the presence flag and the bit-field of the extension fields, once the first of them
     /// is reached. This happens at most once per sequence, so it is kept out of the code that is
     /// inlined for every field.
@@ -261,21 +288,18 @@ impl Scope {
         number_of_ext_fields: usize,
     ) -> Result<Scope, Error> {
         if bits.with_read_position_at(ext_bit_pos, |b| b.read_bit())? {
-            let read_number_of_ext_fields = bits.read_normally_small_length()? as usize + 1;
+            let read_number_of_ext_fields = Self::read_bitmap_length(bits)?;
+            if read_number_of_ext_fields > bits.remaining() {
+                return Err(ErrorKind::EndOfStream.into());
+            }
             if read_number_of_ext_fields > number_of_ext_fields {
                 #[cfg(feature = "descriptive-deserialize-errors")]
                 descriptions.push(ScopeDescription::warning(
                     format!("read_number_of_ext_fields({read_number_of_ext_fields}) > *number_of_ext_fields({number_of_ext_fields})")
                 ));
-                //     return Err(Error::UnsupportedOperation(format!(
-                //         "Expected no more than {} extended field{} but got {}",
-                //         number_of_ext_fields,
-                //         if *number_of_ext_fields != 1 { "s" } else { "" },
-                //         read_number_of_ext_fields
-                //     )));
             }
-            let range = bits.pos()..bits.pos() + number_of_ext_fields;
-            bits.set_pos(range.start + read_number_of_ext_fields); // skip bit-field
+            let range = bits.pos()..bits.pos() + read_number_of_ext_fields;
+            bits.set_pos(range.end);
             Ok(Scope::AllBitField(range))
         } else {
             Ok(Scope::ExtensibleSequenceEmpty(name))
@@ -597,7 +621,7 @@ impl Writer for UperWriter {
         let present = C::DEFAULT_VALUE.ne(value);
         self.write_bit_field_entry(true, present)?;
         if present {
-            self.scope_stashed(|w| T::write_value(w, value))
+            self.with_buffer(|w| w.scope_stashed(|w| T::write_value(w, value)))
         } else {
             Ok(())
         }
@@ -805,7 +829,8 @@ impl Writer for UperWriter {
 
     #[inline]
     fn write_null<C: null::Constraint>(&mut self, _value: &Null) -> Result<(), Self::Error> {
-        Ok(())
+        // NULL has no payload but still advances the sequence field count.
+        self.write_bit_field_entry(false, true)
     }
 }
 
@@ -845,6 +870,71 @@ impl From<bytes::Bytes> for UperReader<SharedBits> {
 }
 
 impl<B: ScopedBitRead> UperReader<B> {
+    /// How many fragmented open types can be nested within each other.
+    ///
+    /// Each of them keeps a copy of its content in memory until that content is read, so without a
+    /// limit, a short encoding of a recursive type could take up memory many times its size.
+    pub const MAX_NESTED_FRAGMENTED_OPEN_TYPES: usize = 16;
+
+    // X.691 19.8-19.9: each present addition beyond the local schema is
+    // an open type. Consume it before returning to the enclosing value.
+    #[inline(never)]
+    fn finish_extensions(&mut self) -> Result<(), Error> {
+        // A schema ending in the marker had no additions to trigger the
+        // lazy bitmap read while decoding its fields.
+        if let Some(Scope::ExtensibleSequence {
+            name,
+            bit_pos,
+            opt_bit_field: _,
+            calls_until_ext_bitfield,
+            number_of_ext_fields,
+        }) = &self.scope
+        {
+            // The bitmap follows the last root field, so its position is
+            // unknown until all of them have been read.
+            if *calls_until_ext_bitfield > 0 {
+                return Err(ErrorKind::UnsupportedOperation(format!(
+                    "{name} has extension additions, but {calls_until_ext_bitfield} of its root fields were not read"
+                ))
+                .into());
+            }
+            self.scope = Some(Scope::read_extension_header(
+                #[cfg(feature = "descriptive-deserialize-errors")]
+                &mut self.scope_description,
+                &mut self.bits,
+                name,
+                *bit_pos,
+                *number_of_ext_fields,
+            )?);
+        }
+        if let Some(Scope::AllBitField(remaining)) = &mut self.scope {
+            let flags = remaining.clone();
+            remaining.start = remaining.end;
+            for pos in flags {
+                if !self.bits.with_read_position_at(pos, |b| b.read_bit())? {
+                    continue;
+                }
+                loop {
+                    let octets = self.read_length_determinant(None, None)?;
+                    let end = self.octet_end(octets as usize)?;
+                    self.bits.set_pos(end);
+                    if octets < FRAGMENT_SIZE {
+                        break;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[inline]
+    fn octet_end(&self, octets: usize) -> Result<usize, Error> {
+        if self.bits.pos() > self.bits.len() || octets > self.bits.remaining() / BYTE_LEN {
+            return Err(ErrorKind::EndOfStream.into());
+        }
+        Ok(self.bits.pos() + octets * BYTE_LEN)
+    }
+
     #[inline]
     pub fn into_bits(self) -> B {
         self.bits
@@ -938,16 +1028,88 @@ impl<B: ScopedBitRead> UperReader<B> {
         result
     }
 
+    /// Reads the value of an `OPTIONAL` or `DEFAULT` field that is present.
+    ///
+    /// The value of an extension addition is an open type.
+    #[inline]
+    fn read_present_field<T: ReadableType>(&mut self) -> Result<T::Type, Error> {
+        let open = self
+            .scope
+            .as_ref()
+            .is_some_and(Scope::encode_as_open_type_field);
+        self.scope_stashed(|r| {
+            if open {
+                r.read_open_type(T::read_value, |nested| T::read_value(nested))
+            } else {
+                T::read_value(r)
+            }
+        })
+    }
+
+    // Decode a contiguous open type in place. Fragment headers interrupt
+    // the payload, so only the fragmented path needs a separate reader.
+    #[inline]
+    fn read_open_type<T>(
+        &mut self,
+        contiguous: impl FnOnce(&mut Self) -> Result<T, Error>,
+        fragmented: impl FnOnce(&mut UperReader<Bits<'_>>) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let start = self.bits.pos();
+        let length = self.read_length_determinant(None, None)?;
+        if length < FRAGMENT_SIZE {
+            return self.read_whole_sub_slice(length as usize, contiguous);
+        }
+
+        self.read_fragmented_open_type(start, fragmented)
+    }
+
+    #[inline(never)]
+    fn read_fragmented_open_type<T>(
+        &mut self,
+        start: usize,
+        decode: impl FnOnce(&mut UperReader<Bits<'_>>) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        // An open type is at least as long as the open types that it contains, so those around a
+        // fragmented one are fragmented as well, and each of them holds a copy of its content.
+        if self.open_type_depth >= Self::MAX_NESTED_FRAGMENTED_OPEN_TYPES {
+            return Err(ErrorKind::NestedFragmentedOpenTypesExceedLimit(
+                Self::MAX_NESTED_FRAGMENTED_OPEN_TYPES,
+            )
+            .into());
+        }
+        // Let the OCTET STRING decoder consume the complete fragment chain,
+        // including a zero-length terminator for an exact multiple.
+        self.bits.set_pos(start);
+        let data = self.bits.read_octetstring(None, None, false);
+        #[cfg(feature = "descriptive-deserialize-errors")]
+        self.scope_description
+            .push(ScopeDescription::bits_fragmented_octets(&data));
+        let data = data?;
+        let mut nested = UperReader::from(Bits::from(data.as_slice()));
+        nested.open_type_depth = self.open_type_depth;
+        let result = nested.read_whole_sub_slice(data.len(), decode);
+        #[cfg(feature = "descriptive-deserialize-errors")]
+        self.scope_description.extend(nested.scope_description);
+        result
+    }
+
     #[inline]
     pub fn read_whole_sub_slice<T, F: FnOnce(&mut Self) -> Result<T, Error>>(
         &mut self,
         length_bytes: usize,
         f: F,
     ) -> Result<T, Error> {
-        let write_position = self.bits.pos() + (length_bytes * BYTE_LEN);
-        let write_original = core::mem::replace(&mut self.bits.len(), write_position);
+        let write_position = self.octet_end(length_bytes)?;
+        let write_original = self.bits.len();
+        self.bits.set_len(write_position);
         self.open_type_depth += 1;
-        let result = f(self);
+        let result = f(self).and_then(|value| {
+            if self.bits.pos() > write_position {
+                Err(ErrorKind::EndOfStream.into())
+            } else {
+                Ok(value)
+            }
+        });
         self.open_type_depth -= 1;
         // extend to original position
         let len = self.bits.set_len(write_original);
@@ -1073,7 +1235,7 @@ impl<B: ScopedBitRead> Reader for UperReader<B> {
         self.scope_description
             .push(ScopeDescription::sequence::<C>());
 
-        let _ = self.read_bit_field_entry(false);
+        self.read_bit_field_entry(false)?;
         #[allow(clippy::let_and_return)]
         let result = self.with_buffer(|r| {
             let extension_after = if let Some(extension_after) = C::EXTENDED_AFTER_FIELD {
@@ -1090,7 +1252,7 @@ impl<B: ScopedBitRead> Reader for UperReader<B> {
             // In UPER the values for all OPTIONAL flags are written before any field
             // value is written. This remembers their position, so a later call of `read_opt`
             // can retrieve them from the buffer
-            if r.bits.remaining() < C::STD_OPTIONAL_FIELDS as usize {
+            if r.bits.pos() > r.bits.len() || r.bits.remaining() < C::STD_OPTIONAL_FIELDS as usize {
                 return Err(ErrorKind::EndOfStream.into());
             }
 
@@ -1106,7 +1268,11 @@ impl<B: ScopedBitRead> Reader for UperReader<B> {
                         calls_until_ext_bitfield: (extension_after + 1) as usize,
                         number_of_ext_fields: (C::FIELD_COUNT - (extension_after + 1)) as usize,
                     },
-                    f,
+                    |r| {
+                        let value = f(r)?;
+                        r.finish_extensions()?;
+                        Ok(value)
+                    },
                 )
             } else {
                 r.scope_pushed(Scope::OptBitField(range), f)
@@ -1214,8 +1380,8 @@ impl<B: ScopedBitRead> Reader for UperReader<B> {
         let result = self.scope_stashed(|r| {
             let index = r.read_choice_index(C::STD_VARIANT_COUNT, C::EXTENSIBLE)?;
             let result = if index >= C::STD_VARIANT_COUNT {
-                let length = r.read_length_determinant(None, None)?;
-                r.read_whole_sub_slice(length as usize, |r| Ok((index, C::read_content(index, r)?)))
+                r.read_open_type(|r| C::read_content(index, r), |r| C::read_content(index, r))
+                    .map(|content| (index, content))
             } else {
                 Ok((index, C::read_content(index, r)?))
             }
@@ -1247,8 +1413,7 @@ impl<B: ScopedBitRead> Reader for UperReader<B> {
 
         // unwrap: as opt-field this must and will return some value
         if self.read_bit_field_entry(true)?.unwrap() {
-            self.with_buffer(|w| w.scope_stashed(T::read_value))
-                .map(Some)
+            self.read_present_field::<T>().map(Some)
         } else {
             Ok(None)
         }
@@ -1264,7 +1429,7 @@ impl<B: ScopedBitRead> Reader for UperReader<B> {
 
         // unwrap: as opt-field this must and will return some value
         if self.read_bit_field_entry(true)?.unwrap() {
-            self.scope_stashed(T::read_value)
+            self.read_present_field::<T>()
         } else {
             Ok(C::DEFAULT_VALUE.to_owned())
         }
@@ -1551,6 +1716,8 @@ impl<B: ScopedBitRead> Reader for UperReader<B> {
 
     #[inline]
     fn read_null<C: null::Constraint>(&mut self) -> Result<Null, Self::Error> {
+        // NULL has no payload but still advances the sequence field count.
+        self.read_bit_field_entry(false)?;
         Ok(Null)
     }
 }
@@ -1685,6 +1852,10 @@ pub enum ScopeDescription {
         lower_bound: Option<u64>,
         upper_bound: Option<u64>,
         result: Result<u64, Error>,
+    },
+    /// All fragments of an open type, with their total length in octets
+    BitsFragmentedOctets {
+        result: Result<usize, Error>,
     },
     BitsEnumerationIndex {
         std_variants: u64,
@@ -1869,6 +2040,13 @@ mod scope_description_impl {
                 lower_bound,
                 upper_bound,
                 result,
+            }
+        }
+
+        #[inline]
+        pub fn bits_fragmented_octets(result: &Result<Vec<u8>, Error>) -> Self {
+            Self::BitsFragmentedOctets {
+                result: result.as_ref().map(Vec::len).map_err(Error::clone),
             }
         }
 

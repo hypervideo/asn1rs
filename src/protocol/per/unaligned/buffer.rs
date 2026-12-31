@@ -313,7 +313,7 @@ impl<'a> From<&'a [u8]> for Bits<'a> {
 
 impl<'a> From<(&'a [u8], usize)> for Bits<'a> {
     fn from((slice, len): (&'a [u8], usize)) -> Self {
-        debug_assert!(len <= slice.len() * BYTE_LEN);
+        let len = len.min(slice.len() * BYTE_LEN);
         Self { slice, pos: 0, len }
     }
 }
@@ -323,7 +323,7 @@ impl<'a> From<&'a BitBuffer> for Bits<'a> {
         Self {
             slice: buffer.content(),
             pos: 0,
-            len: buffer.bit_len(),
+            len: buffer.bit_len().min(buffer.content().len() * BYTE_LEN),
         }
     }
 }
@@ -339,42 +339,27 @@ impl BitRead for Bits<'_> {
     }
 
     #[inline]
-    fn read_bits(&mut self, dst: &mut [u8]) -> Result<(), Error> {
-        BitRead::read_bits(&mut (self.slice, &mut self.pos), dst)
-    }
-
-    #[inline]
-    fn read_bits_with_offset(
-        &mut self,
-        dst: &mut [u8],
-        dst_bit_offset: usize,
-    ) -> Result<(), Error> {
-        BitRead::read_bits_with_offset(&mut (self.slice, &mut self.pos), dst, dst_bit_offset)
-    }
-
-    #[inline]
-    fn read_bits_with_len(&mut self, dst: &mut [u8], dst_bit_len: usize) -> Result<(), Error> {
-        BitRead::read_bits_with_len(&mut (self.slice, &mut self.pos), dst, dst_bit_len)
-    }
-
-    #[inline]
     fn read_bits_with_offset_len(
         &mut self,
         dst: &mut [u8],
         dst_bit_offset: usize,
         dst_bit_len: usize,
     ) -> Result<(), Error> {
-        BitRead::read_bits_with_offset_len(
-            &mut (self.slice, &mut self.pos),
+        super::bitcopy::copy_bits_scoped(
+            self.slice,
+            self.len,
+            self.pos,
             dst,
             dst_bit_offset,
             dst_bit_len,
-        )
+        )?;
+        self.pos += dst_bit_len;
+        Ok(())
     }
 
     #[inline]
     fn read_bits_u64(&mut self, bit_len: usize) -> Result<u64, Error> {
-        BitRead::read_bits_u64(&mut (self.slice, &mut self.pos), bit_len)
+        super::read_scoped_u64(self.slice, &mut self.pos, self.len, bit_len)
     }
 }
 
@@ -401,11 +386,6 @@ impl ScopedBitRead for Bits<'_> {
         let len = len.min(self.slice.len() * BYTE_LEN);
         self.len = len;
         len
-    }
-
-    #[inline]
-    fn remaining(&self) -> usize {
-        self.len - self.pos
     }
 }
 

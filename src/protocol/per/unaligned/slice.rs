@@ -17,25 +17,6 @@ impl BitRead for (&[u8], &mut usize) {
     }
 
     #[inline]
-    fn read_bits(&mut self, dst: &mut [u8]) -> Result<(), Error> {
-        self.read_bits_with_offset_len(dst, 0, dst.len() * BYTE_LEN)
-    }
-
-    #[inline]
-    fn read_bits_with_offset(
-        &mut self,
-        dst: &mut [u8],
-        dst_bit_offset: usize,
-    ) -> Result<(), Error> {
-        self.read_bits_with_offset_len(dst, dst_bit_offset, dst.len() * BYTE_LEN - dst_bit_offset)
-    }
-
-    #[inline]
-    fn read_bits_with_len(&mut self, dst: &mut [u8], dst_bit_len: usize) -> Result<(), Error> {
-        self.read_bits_with_offset_len(dst, 0, dst_bit_len)
-    }
-
-    #[inline]
     fn read_bits_with_offset_len(
         &mut self,
         dst: &mut [u8],

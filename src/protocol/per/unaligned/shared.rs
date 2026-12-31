@@ -30,7 +30,7 @@ impl From<Bytes> for SharedBits {
 
 impl From<(Bytes, usize)> for SharedBits {
     fn from((bytes, len): (Bytes, usize)) -> Self {
-        debug_assert!(len <= bytes.len() * BYTE_LEN);
+        let len = len.min(bytes.len() * BYTE_LEN);
         Self { bytes, pos: 0, len }
     }
 }
@@ -46,46 +46,34 @@ impl BitRead for SharedBits {
     }
 
     #[inline]
-    fn read_bits(&mut self, dst: &mut [u8]) -> Result<(), Error> {
-        BitRead::read_bits(&mut (&self.bytes[..], &mut self.pos), dst)
-    }
-
-    #[inline]
-    fn read_bits_with_offset(
-        &mut self,
-        dst: &mut [u8],
-        dst_bit_offset: usize,
-    ) -> Result<(), Error> {
-        BitRead::read_bits_with_offset(&mut (&self.bytes[..], &mut self.pos), dst, dst_bit_offset)
-    }
-
-    #[inline]
-    fn read_bits_with_len(&mut self, dst: &mut [u8], dst_bit_len: usize) -> Result<(), Error> {
-        BitRead::read_bits_with_len(&mut (&self.bytes[..], &mut self.pos), dst, dst_bit_len)
-    }
-
-    #[inline]
     fn read_bits_with_offset_len(
         &mut self,
         dst: &mut [u8],
         dst_bit_offset: usize,
         dst_bit_len: usize,
     ) -> Result<(), Error> {
-        BitRead::read_bits_with_offset_len(
-            &mut (&self.bytes[..], &mut self.pos),
+        super::bitcopy::copy_bits_scoped(
+            &self.bytes,
+            self.len,
+            self.pos,
             dst,
             dst_bit_offset,
             dst_bit_len,
-        )
+        )?;
+        self.pos += dst_bit_len;
+        Ok(())
     }
 
     #[inline]
     fn read_bits_u64(&mut self, bit_len: usize) -> Result<u64, Error> {
-        BitRead::read_bits_u64(&mut (&self.bytes[..], &mut self.pos), bit_len)
+        super::read_scoped_u64(&self.bytes, &mut self.pos, self.len, bit_len)
     }
 
     #[inline]
     fn read_octets<Octets: OctetStringType>(&mut self, byte_len: usize) -> Result<Octets, Error> {
+        if byte_len > self.remaining() / BYTE_LEN {
+            return Err(Error::insufficient_data_in_source_buffer());
+        }
         if self.pos % BYTE_LEN != 0 {
             let mut octets = vec![0u8; byte_len];
             self.read_bits(&mut octets)?;
@@ -93,9 +81,6 @@ impl BitRead for SharedBits {
         }
         let start = self.pos / BYTE_LEN;
         let end = start + byte_len;
-        if end * BYTE_LEN > self.len {
-            return Err(Error::insufficient_data_in_source_buffer());
-        }
         self.pos = end * BYTE_LEN;
         Ok(Octets::from_shared(&self.bytes, start..end))
     }
@@ -124,10 +109,5 @@ impl ScopedBitRead for SharedBits {
         let len = len.min(self.bytes.len() * BYTE_LEN);
         self.len = len;
         len
-    }
-
-    #[inline]
-    fn remaining(&self) -> usize {
-        self.len - self.pos
     }
 }
