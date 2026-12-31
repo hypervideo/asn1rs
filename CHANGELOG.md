@@ -49,6 +49,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
    it with debug assertions
 ### Deprecated
 ### Removed
+ - `UperWriter` no longer checks that extension additions declared without `OPTIONAL` are all present
+   or all absent, so it doesn't return `ErrorKind::ExtensionFieldsInconsistent` for generated types.
+   Before, it only noticed when the first addition was absent. Callers have to make sure of it
 ### Fixed
  - UPER encodes an `OCTET STRING`, `UTF8String` or open type of 4 MiB or more completely. Before, the
    number of its fragments wrapped around, and the rest of it was lost without an error
@@ -64,6 +67,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
    below 65536 worked. For any other, the reader failed, panicked or returned a wrong value, and,
    except for bounded lengths up to 65536, the writer could leave out fragments or bits
  - Reading a bit at the end of a `(&[u8], &mut usize)` returns `EndOfStream` instead of panicking
+ - The UPER writer encodes extension additions that follow an absent one. Before, it failed with
+   `ErrorKind::ExtensionFieldsInconsistent` when the first addition was absent
  - `write_2s_compliment_binary_integer` returns an error for bit lengths above 64 instead of
    underflowing
  - The UPER reader skips extension additions that its schema does not know, so the value that
