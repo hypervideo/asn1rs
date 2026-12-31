@@ -15,6 +15,8 @@ asn_to_rust!(
     NullLatestOuter ::= SEQUENCE { nested NullLatest, tail INTEGER (0..255) }
     Earlier ::= SEQUENCE { flag BOOLEAN, ..., first BOOLEAN }
     Latest ::= SEQUENCE { flag BOOLEAN, ..., first BOOLEAN, second BOOLEAN, third OCTET STRING }
+    Defaulted ::= SEQUENCE { flag BOOLEAN, ..., level INTEGER (0..255) DEFAULT 5 }
+    DefaultedOuter ::= SEQUENCE { nested Defaulted, tail INTEGER (0..255) }
     Inner ::= SEQUENCE { value INTEGER (0..255), present BOOLEAN OPTIONAL }
     Wrapped ::= SEQUENCE { flag BOOLEAN, ..., inner Inner }
     Wrapper ::= SEQUENCE { nested Wrapped, tail INTEGER (0..255) }
@@ -333,4 +335,24 @@ fn mandatory_null_root_is_counted_by_the_writer() {
             tail: 0xab,
         },
     );
+}
+
+#[test]
+fn default_addition_is_an_open_type() {
+    let data = [0xc0, 0x40, 0x59, 0x2a, 0xc0];
+    serialize_and_deserialize_uper(
+        34,
+        &data,
+        &DefaultedOuter {
+            nested: Defaulted {
+                flag: true,
+                level: 100,
+            },
+            tail: 0xab,
+        },
+    );
+    // A reader that does not know the addition skips it.
+    let initial = deserialize_uper::<InitialOuter>(&data, 34);
+    assert!(initial.nested.flag);
+    assert_eq!(initial.tail, 0xab);
 }
