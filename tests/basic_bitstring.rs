@@ -30,6 +30,11 @@ asn_to_rust!(
         next INTEGER (0..255)
     }
 
+    ExtensibleFollowed ::= SEQUENCE {
+        abc BIT STRING (SIZE(4..6,...)),
+        next INTEGER (0..255)
+    }
+
     LargeConstrainedFollowed ::= SEQUENCE {
         abc BIT STRING (SIZE(0..60000)),
         next INTEGER (0..255)
@@ -193,6 +198,29 @@ fn test_unconstrained_last_fragment_ends_within_a_byte() {
         &bytes,
         &Unconstrained {
             abc: BitVec::from_bytes([&[0x5A; 2048][..], &[0x80]].concat(), 16385),
+        },
+    );
+}
+
+#[test]
+fn test_extended_fragments() {
+    let bits = (0..2500).map(|byte| (byte % 251) as u8).collect::<Vec<_>>();
+    let (first, last) = bits.split_at(2048);
+    let after_extension_bit = [&[0xC1], first, &[0x8E, 0x20], last, &[0xA5]].concat();
+
+    // The extension bit shifts everything after it by one bit.
+    let mut bytes = Vec::new();
+    let mut previous = 1;
+    for byte in after_extension_bit.iter().copied().chain([0]) {
+        bytes.push(previous << 7 | byte >> 1);
+        previous = byte;
+    }
+    serialize_and_deserialize_uper(
+        1 + 8 * after_extension_bit.len(),
+        &bytes,
+        &ExtensibleFollowed {
+            abc: BitVec::from_all_bytes(bits),
+            next: 0xA5,
         },
     );
 }
