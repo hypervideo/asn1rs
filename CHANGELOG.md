@@ -55,9 +55,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
  - UPER encodes an `OCTET STRING`, `UTF8String` or open type of 4 MiB or more completely. Before, the
    number of its fragments wrapped around, and the rest of it was lost without an error
- - The UPER reader decodes an `OCTET STRING` of 16384 octets or more whose size varies within bounds,
-   or is fixed at 65536 or more. Before, it looked for further fragments after it, which the UPER
-   writer only writes for lengths without bounds
+ - The UPER reader decodes an `OCTET STRING` of 16384 octets or more whose size varies within bounds
+   below 65536. Before, it looked for further fragments after it, which are never written for such a
+   size
+ - UPER encodes the length of a type whose size has no upper bound below 65536, such as
+   `SIZE(1..MAX)`, as ITU-T X.691 requires: like a length without bounds. Before, it was a 63-bit
+   integer or one of the range's width, or left out for a fixed size, and the lower bound was
+   subtracted twice, which panicked for short lengths. Earlier versions can't exchange such types
+   with this one
  - UPER fragments a `SEQUENCE OF`, `SET OF`, `IA5String`, `NumericString`, `PrintableString` or
    `VisibleString` from 16384 items on, if it has no size bounds or its length is outside the bounds of
    an extensible size. Before, longer ones were decoded to a wrong value without an error. A multiple

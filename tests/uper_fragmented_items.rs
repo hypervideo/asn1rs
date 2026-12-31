@@ -4,6 +4,7 @@
 
 mod test_utils;
 
+use asn1rs::descriptor::bitstring::BitVec;
 use test_utils::*;
 
 asn_to_rust!(
@@ -17,6 +18,36 @@ asn_to_rust!(
 
     Bounded ::= SEQUENCE {
         items SEQUENCE (SIZE(0..60000)) OF INTEGER (0..255),
+        next INTEGER (0..255)
+    }
+
+    LowerBound ::= SEQUENCE {
+        items SEQUENCE (SIZE(1..MAX)) OF INTEGER (0..255),
+        next INTEGER (0..255)
+    }
+
+    UpperBoundBelow64K ::= SEQUENCE {
+        items SEQUENCE (SIZE(1..65535)) OF INTEGER (0..255),
+        next INTEGER (0..255)
+    }
+
+    UpperBound64K ::= SEQUENCE {
+        items SEQUENCE (SIZE(1..65536)) OF INTEGER (0..255),
+        next INTEGER (0..255)
+    }
+
+    Fixed64K ::= SEQUENCE {
+        items SEQUENCE (SIZE(65536)) OF INTEGER (0..255),
+        next INTEGER (0..255)
+    }
+
+    LargeOctetString ::= SEQUENCE {
+        octets OCTET STRING (SIZE(1..100000)),
+        next INTEGER (0..255)
+    }
+
+    LargeBitString ::= SEQUENCE {
+        bits BIT STRING (SIZE(1..100000)),
         next INTEGER (0..255)
     }
 
@@ -68,6 +99,47 @@ fn bounded_sequence_of_is_not_fragmented() {
         .collect::<Vec<_>>();
     let bytes = [&20000_u16.to_be_bytes()[..], &items, &[0xA5]].concat();
     serialize_and_deserialize_uper(8 * bytes.len(), &bytes, &Bounded { items, next: 0xA5 });
+}
+
+#[test]
+fn sizes_without_an_upper_bound_below_64k() {
+    // Such a size is encoded like one without any bounds.
+    let one = [0x01, 0x00, 0xA5];
+    let items = (0..65536)
+        .map(|item| (item % 251) as u8)
+        .collect::<Vec<_>>();
+    let long = [&[0xC1][..], &items[..16384], &[0x8E, 0x20]].concat();
+    let long = [&long[..], &items[16384..20000], &[0xA5]].concat();
+    let longest = [&[0xC4][..], &items, &[0x00, 0xA5]].concat();
+
+    for (items, bytes) in [(&items[..1], &one[..]), (&items[..20000], &long)] {
+        let bits = 8 * bytes.len();
+        let (items, next) = (items.to_vec(), 0xA5);
+        let octets = items.clone();
+        serialize_and_deserialize_uper(bits, bytes, &LargeOctetString { octets, next });
+        serialize_and_deserialize_uper(bits, bytes, &LowerBound { items, next });
+    }
+    for (items, bytes) in [(&items[..1], &one[..]), (&items, &longest)] {
+        let (items, next) = (items.to_vec(), 0xA5);
+        serialize_and_deserialize_uper(8 * bytes.len(), bytes, &UpperBound64K { items, next });
+    }
+    let next = 0xA5;
+    serialize_and_deserialize_uper(8 * longest.len(), &longest, &Fixed64K { items, next });
+
+    // One bit, and 20000 bits.
+    let bits = BitVec::from_bytes(vec![0x80], 1);
+    serialize_and_deserialize_uper(17, &[0x01, 0xD2, 0x80], &LargeBitString { bits, next });
+    let bits = BitVec::from_all_bytes(vec![0x5A; 2500]);
+    let bytes = [&[0xC1][..], &[0x5A; 2048], &[0x8E, 0x20], &[0x5A; 452]].concat();
+    let bytes = [&bytes[..], &[0xA5]].concat();
+    serialize_and_deserialize_uper(8 * bytes.len(), &bytes, &LargeBitString { bits, next });
+}
+
+#[test]
+fn upper_bound_below_64k() {
+    let (items, next) = (vec![0x5A], 0xA5);
+    let value = UpperBoundBelow64K { items, next };
+    serialize_and_deserialize_uper(8 * 4, &[0x00, 0x00, 0x5A, 0xA5], &value);
 }
 
 #[test]
