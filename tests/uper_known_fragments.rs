@@ -136,3 +136,39 @@ fn nesting_of_fragmented_open_types_is_limited() {
         &ErrorKind::NestedFragmentedOpenTypesExceedLimit(limit)
     );
 }
+
+#[cfg(feature = "descriptive-deserialize-errors")]
+#[test]
+fn error_description_contains_the_fragments_and_their_content() {
+    let (bits, mut data) = serialize_uper(&LargeChoice::Payload(vec![0x35; 16385]));
+
+    // Without the last octet, the last fragment is incomplete.
+    let mut reader = UperReader::from((&data[..], bits - 8));
+    let error = reader.read::<LargeChoice>().unwrap_err();
+    assert!(error
+        .scope_description()
+        .contains(&ScopeDescription::BitsFragmentedOctets {
+            result: Err(error.kind().clone().into()),
+        }));
+
+    // The content is complete, but starts with a length that it does not have.
+    assert_eq!(data[2], 0xc1);
+    data[2] = 0xc2;
+    let mut reader = UperReader::from((&data[..], bits));
+    let error = reader.read::<LargeChoice>().unwrap_err();
+    let content = 1 + 16384 + 1 + 1;
+    assert!(error
+        .scope_description()
+        .contains(&ScopeDescription::BitsFragmentedOctets {
+            result: Ok(content),
+        }));
+    assert!(error
+        .scope_description()
+        .contains(&ScopeDescription::ReadWholeSubSlice {
+            length_bytes: content,
+            write_position: content * 8,
+            write_original: content * 8,
+            len: content * 8,
+            result: Err(error.kind().clone().into()),
+        }));
+}

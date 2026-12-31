@@ -1053,10 +1053,14 @@ impl<B: ScopedBitRead> UperReader<B> {
         // Let the OCTET STRING decoder consume the complete fragment chain,
         // including a zero-length terminator for an exact multiple.
         self.bits.set_pos(start);
-        let data = self.bits.read_octetstring(None, None, false)?;
+        let data = self.bits.read_octetstring(None, None, false);
+        #[cfg(feature = "descriptive-deserialize-errors")]
+        self.scope_description
+            .push(ScopeDescription::bits_fragmented_octets(&data));
+        let data = data?;
         let mut nested = UperReader::from(Bits::from(data.as_slice()));
-        nested.open_type_depth = self.open_type_depth + 1;
-        let result = decode(&mut nested);
+        nested.open_type_depth = self.open_type_depth;
+        let result = nested.read_whole_sub_slice(data.len(), decode);
         #[cfg(feature = "descriptive-deserialize-errors")]
         self.scope_description.extend(nested.scope_description);
         result
@@ -1833,6 +1837,10 @@ pub enum ScopeDescription {
         upper_bound: Option<u64>,
         result: Result<u64, Error>,
     },
+    /// All fragments of an open type, with their total length in octets
+    BitsFragmentedOctets {
+        result: Result<usize, Error>,
+    },
     BitsEnumerationIndex {
         std_variants: u64,
         extensible: bool,
@@ -2016,6 +2024,13 @@ mod scope_description_impl {
                 lower_bound,
                 upper_bound,
                 result,
+            }
+        }
+
+        #[inline]
+        pub fn bits_fragmented_octets(result: &Result<Vec<u8>, Error>) -> Self {
+            Self::BitsFragmentedOctets {
+                result: result.as_ref().map(Vec::len).map_err(Error::clone),
             }
         }
 
