@@ -621,7 +621,7 @@ impl Writer for UperWriter {
         let present = C::DEFAULT_VALUE.ne(value);
         self.write_bit_field_entry(true, present)?;
         if present {
-            self.scope_stashed(|w| T::write_value(w, value))
+            self.with_buffer(|w| w.scope_stashed(|w| T::write_value(w, value)))
         } else {
             Ok(())
         }
@@ -829,7 +829,8 @@ impl Writer for UperWriter {
 
     #[inline]
     fn write_null<C: null::Constraint>(&mut self, _value: &Null) -> Result<(), Self::Error> {
-        Ok(())
+        // NULL has no payload but still advances the sequence field count.
+        self.write_bit_field_entry(false, true)
     }
 }
 
@@ -884,11 +885,19 @@ impl<B: ScopedBitRead> UperReader<B> {
         if let Some(Scope::ExtensibleSequence {
             name,
             bit_pos,
-            calls_until_ext_bitfield: 0,
+            opt_bit_field: _,
+            calls_until_ext_bitfield,
             number_of_ext_fields,
-            ..
         }) = &self.scope
         {
+            // The bitmap follows the last root field, so its position is
+            // unknown until all of them have been read.
+            if *calls_until_ext_bitfield > 0 {
+                return Err(ErrorKind::UnsupportedOperation(format!(
+                    "{name} has extension additions, but {calls_until_ext_bitfield} of its root fields were not read"
+                ))
+                .into());
+            }
             self.scope = Some(Scope::read_extension_header(
                 #[cfg(feature = "descriptive-deserialize-errors")]
                 &mut self.scope_description,
@@ -1413,7 +1422,7 @@ impl<B: ScopedBitRead> Reader for UperReader<B> {
 
         // unwrap: as opt-field this must and will return some value
         if self.read_bit_field_entry(true)?.unwrap() {
-            self.scope_stashed(T::read_value)
+            self.with_buffer(|r| r.scope_stashed(T::read_value))
         } else {
             Ok(C::DEFAULT_VALUE.to_owned())
         }
