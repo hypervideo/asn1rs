@@ -42,8 +42,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
  - UPER encodes an `OCTET STRING`, `UTF8String` or open type of 4 MiB or more completely. Before, the
    number of its fragments wrapped around, and the rest of it was lost without an error
- - The UPER reader decodes an `OCTET STRING` that has size bounds and 16384 octets or more. Before,
-   it looked for further fragments after it, which are never written for bounded lengths
+ - The UPER reader decodes an `OCTET STRING` of 16384 octets or more whose size varies within bounds,
+   or is fixed at 65536 or more. Before, it looked for further fragments after it, which the UPER
+   writer only writes for lengths without bounds
  - Reading a bit at the end of a `(&[u8], &mut usize)` returns `EndOfStream` instead of panicking
  - `write_2s_compliment_binary_integer` returns an error for bit lengths above 64 instead of
    underflowing
