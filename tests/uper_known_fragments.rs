@@ -12,6 +12,8 @@ asn_to_rust!(
     TrailingChoice ::= CHOICE { small BOOLEAN, ..., payload Trailing }
     Nested ::= SEQUENCE { flag BOOLEAN, ..., selected LargeChoice }
     NestedOuter ::= SEQUENCE { nested Nested, tail INTEGER (0..255) }
+    Defaulted ::= SEQUENCE { flag BOOLEAN, ..., text UTF8String DEFAULT "short" }
+    DefaultedOuter ::= SEQUENCE { nested Defaulted, tail INTEGER (0..255) }
     Node ::= SEQUENCE { flag BOOLEAN, ..., children SEQUENCE OF Node, payload OCTET STRING }
     END"#
 );
@@ -103,6 +105,19 @@ fn fragmented_choice_inside_a_fragmented_sequence_extension() {
         assert_eq!(reader.read::<NestedOuter>().unwrap(), value);
         assert!(reader.bits_remaining() < 8);
     }
+}
+
+#[test]
+fn default_addition_is_read_to_its_last_fragment() {
+    let value = DefaultedOuter {
+        nested: Defaulted {
+            flag: true,
+            text: "x".repeat(16385),
+        },
+        tail: 0xab,
+    };
+    let (bits, data) = serialize_uper(&value);
+    assert_eq!(deserialize_uper::<DefaultedOuter>(&data, bits), value);
 }
 
 #[test]

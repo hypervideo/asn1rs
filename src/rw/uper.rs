@@ -1028,6 +1028,24 @@ impl<B: ScopedBitRead> UperReader<B> {
         result
     }
 
+    /// Reads the value of an `OPTIONAL` or `DEFAULT` field that is present.
+    ///
+    /// The value of an extension addition is an open type.
+    #[inline]
+    fn read_present_field<T: ReadableType>(&mut self) -> Result<T::Type, Error> {
+        let open = self
+            .scope
+            .as_ref()
+            .is_some_and(Scope::encode_as_open_type_field);
+        self.scope_stashed(|r| {
+            if open {
+                r.read_open_type(T::read_value, |nested| T::read_value(nested))
+            } else {
+                T::read_value(r)
+            }
+        })
+    }
+
     // Decode a contiguous open type in place. Fragment headers interrupt
     // the payload, so only the fragmented path needs a separate reader.
     #[inline]
@@ -1395,18 +1413,7 @@ impl<B: ScopedBitRead> Reader for UperReader<B> {
 
         // unwrap: as opt-field this must and will return some value
         if self.read_bit_field_entry(true)?.unwrap() {
-            let open = self
-                .scope
-                .as_ref()
-                .is_some_and(Scope::encode_as_open_type_field);
-            self.scope_stashed(|r| {
-                if open {
-                    r.read_open_type(T::read_value, |nested| T::read_value(nested))
-                } else {
-                    T::read_value(r)
-                }
-            })
-            .map(Some)
+            self.read_present_field::<T>().map(Some)
         } else {
             Ok(None)
         }
@@ -1422,7 +1429,7 @@ impl<B: ScopedBitRead> Reader for UperReader<B> {
 
         // unwrap: as opt-field this must and will return some value
         if self.read_bit_field_entry(true)?.unwrap() {
-            self.with_buffer(|r| r.scope_stashed(T::read_value))
+            self.read_present_field::<T>()
         } else {
             Ok(C::DEFAULT_VALUE.to_owned())
         }
