@@ -356,3 +356,46 @@ fn default_addition_is_an_open_type() {
     assert!(initial.nested.flag);
     assert_eq!(initial.tail, 0xab);
 }
+
+#[test]
+fn unread_root_field_is_an_error() {
+    use asn1rs::descriptor::{boolean, common, sequence, Writer};
+    use asn1rs::model::asn::Tag;
+    use asn1rs::protocol::per::ErrorKind;
+
+    /// Declares two root fields, but reads only one of them.
+    struct Miscounted;
+
+    impl common::Constraint for Miscounted {
+        const TAG: Tag = Tag::DEFAULT_SEQUENCE;
+    }
+
+    impl sequence::Constraint for Miscounted {
+        const NAME: &'static str = "Miscounted";
+        const STD_OPTIONAL_FIELDS: u64 = 0;
+        const FIELD_COUNT: u64 = 2;
+        const EXTENDED_AFTER_FIELD: Option<u64> = Some(1);
+
+        fn read_seq<SequenceReader: Reader>(
+            reader: &mut SequenceReader,
+        ) -> Result<Self, SequenceReader::Error> {
+            reader.read_boolean::<boolean::NoConstraint>()?;
+            Ok(Self)
+        }
+
+        fn write_seq<SequenceWriter: Writer>(
+            &self,
+            _writer: &mut SequenceWriter,
+        ) -> Result<(), SequenceWriter::Error> {
+            Ok(())
+        }
+    }
+
+    // One present addition with a single octet.
+    let data = [0xc0, 0x40, 0x60, 0x00];
+    let error = UperReader::from((&data[..], 26))
+        .read_sequence::<Miscounted, _, _>(<Miscounted as sequence::Constraint>::read_seq)
+        .err()
+        .unwrap();
+    assert!(matches!(error.kind(), ErrorKind::UnsupportedOperation(_)));
+}

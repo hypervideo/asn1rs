@@ -879,11 +879,19 @@ impl<B: ScopedBitRead> UperReader<B> {
         if let Some(Scope::ExtensibleSequence {
             name,
             bit_pos,
-            calls_until_ext_bitfield: 0,
+            opt_bit_field: _,
+            calls_until_ext_bitfield,
             number_of_ext_fields,
-            ..
         }) = &self.scope
         {
+            // The bitmap follows the last root field, so its position is
+            // unknown until all of them have been read.
+            if *calls_until_ext_bitfield > 0 {
+                return Err(ErrorKind::UnsupportedOperation(format!(
+                    "{name} has extension additions, but {calls_until_ext_bitfield} of its root fields were not read"
+                ))
+                .into());
+            }
             self.scope = Some(Scope::read_extension_header(
                 #[cfg(feature = "descriptive-deserialize-errors")]
                 &mut self.scope_description,
