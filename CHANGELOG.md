@@ -47,6 +47,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
    it with debug assertions
 ### Deprecated
 ### Removed
+ - `UperWriter` no longer checks that extension additions declared without `OPTIONAL` are all present
+   or all absent, so it doesn't return `ErrorKind::ExtensionFieldsInconsistent` for generated types.
+   Before, it only noticed when the first addition was absent. Callers have to make sure of it
 ### Fixed
  - UPER encodes an `OCTET STRING`, `UTF8String` or open type of 4 MiB or more completely. Before, the
    number of its fragments wrapped around, and the rest of it was lost without an error
