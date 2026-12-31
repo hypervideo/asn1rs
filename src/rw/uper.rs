@@ -376,9 +376,7 @@ impl UperWriter {
 
     #[inline]
     pub fn write_bit_field_entry(&mut self, is_opt: bool, is_present: bool) -> Result<(), Error> {
-        if self.after_trailing_octets {
-            return Err(ErrorKind::TrailingOctetStringNotLast.into());
-        }
+        self.ensure_not_after_trailing_octets()?;
         if let Some(scope) = &mut self.scope {
             scope.write_into_field(&mut self.bits, is_opt, is_present)
         } else if is_opt {
@@ -403,6 +401,16 @@ impl UperWriter {
             Ok(result)
         } else {
             f(self)
+        }
+    }
+
+    /// Fails if an OCTET STRING with `[PER: TRAILING]` was written, which nothing can follow
+    #[inline]
+    fn ensure_not_after_trailing_octets(&self) -> Result<(), Error> {
+        if self.after_trailing_octets {
+            Err(ErrorKind::TrailingOctetStringNotLast.into())
+        } else {
+            Ok(())
         }
     }
 
@@ -500,6 +508,9 @@ impl UperWriter {
                 write_item(self, item)?;
             }
             items = remaining;
+            // The last item can end in trailing octets, and the length of the next fragment would
+            // be read as a part of them.
+            self.ensure_not_after_trailing_octets()?;
             fragment = self
                 .bits
                 .write_length_determinant(None, None, items.len() as u64)?;
