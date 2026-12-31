@@ -870,6 +870,12 @@ impl From<bytes::Bytes> for UperReader<SharedBits> {
 }
 
 impl<B: ScopedBitRead> UperReader<B> {
+    /// How many fragmented open types can be nested within each other.
+    ///
+    /// Each of them keeps a copy of its content in memory until that content is read, so without a
+    /// limit, a short encoding of a recursive type could take up memory many times its size.
+    pub const MAX_NESTED_FRAGMENTED_OPEN_TYPES: usize = 16;
+
     // X.691 19.8-19.9: each present addition beyond the local schema is
     // an open type. Consume it before returning to the enclosing value.
     #[inline(never)]
@@ -1019,6 +1025,71 @@ impl<B: ScopedBitRead> UperReader<B> {
         let scope = self.scope.take();
         let result = f(self);
         self.scope = scope;
+        result
+    }
+
+    /// Reads the value of an `OPTIONAL` or `DEFAULT` field that is present.
+    ///
+    /// The value of an extension addition is an open type.
+    #[inline]
+    fn read_present_field<T: ReadableType>(&mut self) -> Result<T::Type, Error> {
+        let open = self
+            .scope
+            .as_ref()
+            .is_some_and(Scope::encode_as_open_type_field);
+        self.scope_stashed(|r| {
+            if open {
+                r.read_open_type(T::read_value, |nested| T::read_value(nested))
+            } else {
+                T::read_value(r)
+            }
+        })
+    }
+
+    // Decode a contiguous open type in place. Fragment headers interrupt
+    // the payload, so only the fragmented path needs a separate reader.
+    #[inline]
+    fn read_open_type<T>(
+        &mut self,
+        contiguous: impl FnOnce(&mut Self) -> Result<T, Error>,
+        fragmented: impl FnOnce(&mut UperReader<Bits<'_>>) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let start = self.bits.pos();
+        let length = self.read_length_determinant(None, None)?;
+        if length < FRAGMENT_SIZE {
+            return self.read_whole_sub_slice(length as usize, contiguous);
+        }
+
+        self.read_fragmented_open_type(start, fragmented)
+    }
+
+    #[inline(never)]
+    fn read_fragmented_open_type<T>(
+        &mut self,
+        start: usize,
+        decode: impl FnOnce(&mut UperReader<Bits<'_>>) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        // An open type is at least as long as the open types that it contains, so those around a
+        // fragmented one are fragmented as well, and each of them holds a copy of its content.
+        if self.open_type_depth >= Self::MAX_NESTED_FRAGMENTED_OPEN_TYPES {
+            return Err(ErrorKind::NestedFragmentedOpenTypesExceedLimit(
+                Self::MAX_NESTED_FRAGMENTED_OPEN_TYPES,
+            )
+            .into());
+        }
+        // Let the OCTET STRING decoder consume the complete fragment chain,
+        // including a zero-length terminator for an exact multiple.
+        self.bits.set_pos(start);
+        let data = self.bits.read_octetstring(None, None, false);
+        #[cfg(feature = "descriptive-deserialize-errors")]
+        self.scope_description
+            .push(ScopeDescription::bits_fragmented_octets(&data));
+        let data = data?;
+        let mut nested = UperReader::from(Bits::from(data.as_slice()));
+        nested.open_type_depth = self.open_type_depth;
+        let result = nested.read_whole_sub_slice(data.len(), decode);
+        #[cfg(feature = "descriptive-deserialize-errors")]
+        self.scope_description.extend(nested.scope_description);
         result
     }
 
@@ -1309,8 +1380,8 @@ impl<B: ScopedBitRead> Reader for UperReader<B> {
         let result = self.scope_stashed(|r| {
             let index = r.read_choice_index(C::STD_VARIANT_COUNT, C::EXTENSIBLE)?;
             let result = if index >= C::STD_VARIANT_COUNT {
-                let length = r.read_length_determinant(None, None)?;
-                r.read_whole_sub_slice(length as usize, |r| Ok((index, C::read_content(index, r)?)))
+                r.read_open_type(|r| C::read_content(index, r), |r| C::read_content(index, r))
+                    .map(|content| (index, content))
             } else {
                 Ok((index, C::read_content(index, r)?))
             }
@@ -1342,8 +1413,7 @@ impl<B: ScopedBitRead> Reader for UperReader<B> {
 
         // unwrap: as opt-field this must and will return some value
         if self.read_bit_field_entry(true)?.unwrap() {
-            self.with_buffer(|w| w.scope_stashed(T::read_value))
-                .map(Some)
+            self.read_present_field::<T>().map(Some)
         } else {
             Ok(None)
         }
@@ -1359,7 +1429,7 @@ impl<B: ScopedBitRead> Reader for UperReader<B> {
 
         // unwrap: as opt-field this must and will return some value
         if self.read_bit_field_entry(true)?.unwrap() {
-            self.with_buffer(|r| r.scope_stashed(T::read_value))
+            self.read_present_field::<T>()
         } else {
             Ok(C::DEFAULT_VALUE.to_owned())
         }
@@ -1783,6 +1853,10 @@ pub enum ScopeDescription {
         upper_bound: Option<u64>,
         result: Result<u64, Error>,
     },
+    /// All fragments of an open type, with their total length in octets
+    BitsFragmentedOctets {
+        result: Result<usize, Error>,
+    },
     BitsEnumerationIndex {
         std_variants: u64,
         extensible: bool,
@@ -1966,6 +2040,13 @@ mod scope_description_impl {
                 lower_bound,
                 upper_bound,
                 result,
+            }
+        }
+
+        #[inline]
+        pub fn bits_fragmented_octets(result: &Result<Vec<u8>, Error>) -> Self {
+            Self::BitsFragmentedOctets {
+                result: result.as_ref().map(Vec::len).map_err(Error::clone),
             }
         }
 
