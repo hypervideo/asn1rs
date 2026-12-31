@@ -844,7 +844,8 @@ impl AsnDefWriter {
                 .checked_sub(1)
                 .unwrap_or_else(|| {
                     panic!(
-                        "{name} requires a field that is not skipped before its extension marker"
+                        "{} requires a field that is not skipped before its extension marker",
+                        name
                     )
                 })
         });
