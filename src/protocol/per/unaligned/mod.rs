@@ -413,9 +413,10 @@ impl<T: BitRead> PackedRead for T {
             (upper_bound, false)
         } else {
             // 17.8
+            // The writer only fragments lengths without bounds.
             (
                 self.read_length_determinant(lower_bound_size, upper_bound_size)?,
-                true,
+                const_is_none!(lower_bound_size) && const_is_none!(upper_bound_size),
             )
         };
 
@@ -655,9 +656,9 @@ impl<T: BitWrite> PackedWrite for T {
                 // 11.9.3.8: chunks of 16k multiples
                 self.write_bit(true)?;
                 self.write_bit(true)?;
-                let multiple = ((value / LENGTH_16K) as u8).min(MAX_FRAGMENTS);
-                self.write_bits_u64(u64::from(multiple), 6)?;
-                Ok(Some(u64::from(multiple) * LENGTH_16K))
+                let multiple = (value / LENGTH_16K).min(u64::from(MAX_FRAGMENTS));
+                self.write_bits_u64(multiple, 6)?;
+                Ok(Some(multiple * LENGTH_16K))
             }
         }
     }
