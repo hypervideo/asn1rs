@@ -1378,7 +1378,12 @@ impl<B: ScopedBitRead> Reader for UperReader<B> {
             r.scope_stashed(|r| {
                 let mut items = Vec::new();
                 r.read_length_and_items(C::EXTENSIBLE, C::MIN, C::MAX, |r, length| {
-                    items.reserve(length);
+                    if items.is_empty() {
+                        // Most lists have a single fragment, so don't allocate more than it needs.
+                        items.reserve_exact(length);
+                    } else {
+                        items.reserve(length);
+                    }
                     for _ in 0..length {
                         items.push(T::read_value(r)?);
                     }
