@@ -335,21 +335,23 @@ impl<T: BitRead> PackedRead for T {
             )
         };
 
-        let mut buffer = Vec::new();
-        let mut bit_len = 0;
-        loop {
+        // A bounded length can be far beyond the end of the input. `vec!` gets zeroed memory from the
+        // allocator, so unlike with `resize`, that memory isn't touched before the read fails.
+        let mut buffer = vec![0u8; fragment_len.div_ceil(BYTE_LEN as u64) as usize];
+        self.read_bits_with_len(&mut buffer, fragment_len as usize)?;
+        let mut bit_len = fragment_len;
+
+        while fragmentation_possible && fragment_len >= LENGTH_16K {
+            fragment_len = self.read_length_determinant(None, None)?;
             buffer.resize(
                 (bit_len + fragment_len).div_ceil(BYTE_LEN as u64) as usize,
                 0,
             );
             self.read_bits_with_offset_len(&mut buffer, bit_len as usize, fragment_len as usize)?;
             bit_len += fragment_len;
-
-            if !fragmentation_possible || fragment_len < LENGTH_16K {
-                return Ok((buffer, bit_len));
-            }
-            fragment_len = self.read_length_determinant(None, None)?;
         }
+
+        Ok((buffer, bit_len))
     }
 
     /// ITU-T X.691 | ISO/IEC 8825-2:2015, chapter 17
