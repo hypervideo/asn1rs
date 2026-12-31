@@ -829,7 +829,8 @@ impl Writer for UperWriter {
 
     #[inline]
     fn write_null<C: null::Constraint>(&mut self, _value: &Null) -> Result<(), Self::Error> {
-        Ok(())
+        // NULL has no payload but still advances the sequence field count.
+        self.write_bit_field_entry(false, true)
     }
 }
 

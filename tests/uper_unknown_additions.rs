@@ -3,7 +3,7 @@ mod test_utils;
 use asn1rs::descriptor::Reader;
 use asn1rs::macros::asn_to_rust;
 use asn1rs::rw::UperReader;
-use test_utils::{deserialize_uper, serialize_uper};
+use test_utils::{deserialize_uper, serialize_and_deserialize_uper, serialize_uper};
 
 asn_to_rust!(
     r#"ExtensionCompatibility DEFINITIONS AUTOMATIC TAGS ::=
@@ -11,6 +11,8 @@ asn_to_rust!(
     Initial ::= SEQUENCE { flag BOOLEAN, ... }
     NullRoot ::= SEQUENCE { flag BOOLEAN, empty NULL, ... }
     NullOuter ::= SEQUENCE { nested NullRoot, tail INTEGER (0..255) }
+    NullLatest ::= SEQUENCE { flag BOOLEAN, empty NULL, ..., first BOOLEAN, second BOOLEAN }
+    NullLatestOuter ::= SEQUENCE { nested NullLatest, tail INTEGER (0..255) }
     Earlier ::= SEQUENCE { flag BOOLEAN, ..., first BOOLEAN }
     Latest ::= SEQUENCE { flag BOOLEAN, ..., first BOOLEAN, second BOOLEAN, third OCTET STRING }
     Inner ::= SEQUENCE { value INTEGER (0..255), present BOOLEAN OPTIONAL }
@@ -299,5 +301,36 @@ fn fragmented_bitmap_is_rejected_before_skipping_the_first_chunk() {
     assert_eq!(
         reader.read::<Initial>().unwrap_err().kind(),
         &ErrorKind::SizeNotInRange(16384, 65, 16383)
+    );
+}
+
+#[test]
+fn mandatory_null_root_is_counted_by_the_writer() {
+    serialize_and_deserialize_uper(
+        51,
+        &[0xc0, 0xe0, 0x30, 0x00, 0x30, 0x15, 0x60],
+        &NullLatestOuter {
+            nested: NullLatest {
+                flag: true,
+                empty: Null,
+                first: Some(true),
+                second: Some(true),
+            },
+            tail: 0xab,
+        },
+    );
+    // The presence of the additions must not end up in the flag.
+    serialize_and_deserialize_uper(
+        10,
+        &[0x6a, 0xc0],
+        &NullLatestOuter {
+            nested: NullLatest {
+                flag: true,
+                empty: Null,
+                first: None,
+                second: None,
+            },
+            tail: 0xab,
+        },
     );
 }
